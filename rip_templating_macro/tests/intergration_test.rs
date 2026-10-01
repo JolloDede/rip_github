@@ -128,8 +128,17 @@ fn inline_condition() {
         }
     };
 
+    let test_bracket = html! {
+        p {
+            if (true && true) {
+                "test"
+            }
+        }
+    };
+
     assert_eq!(test_true, "<p>test</p>");
     assert_eq!(test_false, "<p>test</p>");
+    assert_eq!(test_bracket, "<p>test</p>");
 }
 
 #[test]

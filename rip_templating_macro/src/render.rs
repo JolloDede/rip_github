@@ -90,9 +90,7 @@ fn render_node(node: &Node, output: &Ident) -> TokenStream {
             list,
             children,
         } => {
-            let child_statements = children
-                .iter()
-                .map(|node| render_node(node, output));
+            let child_statements = children.iter().map(|node| render_node(node, output));
 
             quote! {
                 for #local in #list {
@@ -105,26 +103,19 @@ fn render_node(node: &Node, output: &Ident) -> TokenStream {
             then_branch,
             else_branch,
         } => {
-            let then_statements = then_branch
-                .iter()
-                .map(|node| render_node(node, output));
-
-            let else_statements = else_branch.as_ref().map(|nodes| {
-                nodes.iter().map(|node| render_node(node, output))
-            });
-
-            if let Some(else_statements) = else_statements {
+            if let Some(else_branch) = else_branch {
+                let else_expr = &else_branch.1;
                 quote! {
                     if #condition {
-                        #(#then_statements)*
+                        #output.push_str(&::std::string::ToString::to_string(&(#then_branch)));
                     } else {
-                        #(#else_statements)*
+                        #output.push_str(&::std::string::ToString::to_string(&(#else_expr)));
                     }
                 }
             } else {
                 quote! {
                     if #condition {
-                        #(#then_statements)*
+                        #output.push_str(&::std::string::ToString::to_string(&(#then_branch)));
                     }
                 }
             }

@@ -54,9 +54,9 @@ pub enum Node {
         children: Vec<Node>,
     },
     If {
-        condition: syn::Expr,
-        then_branch: Vec<Node>,
-        else_branch: Option<Vec<Node>>,
+        condition: Box<syn::Expr>,
+        then_branch: syn::Block,
+        else_branch: Option<(syn::token::Else, Box<syn::Expr>)>,
     },
 }
 
@@ -116,26 +116,17 @@ impl Parse for Node {
         }
 
         if input.peek(Token![if]) {
-            let _: Token![if] = input.parse()?;
-            let condition: syn::Expr = input.parse()?;
-            let content;
-            syn::braced!(content in input);
-            let then_branch = parse_children(&content)?;
-
-            let else_branch = if input.peek(Token![else]) {
-                let _: Token![else] = input.parse()?;
-                let content;
-                syn::braced!(content in input);
-                Some(parse_children(&content)?)
-            } else {
-                None
-            };
-
-            return Ok(Node::If {
-                condition,
-                then_branch,
-                else_branch,
-            });
+            let expr: syn::Expr = input.parse()?;
+            match expr {
+                syn::Expr::If(expr_if) => {
+                    return Ok(Node::If {
+                        condition: expr_if.cond,
+                        then_branch: expr_if.then_branch,
+                        else_branch: expr_if.else_branch,
+                    });
+                }
+                _ => return Err(input.error("Failed to parse if statement")),
+            }
         }
 
         Err(input.error("expected string literal or element"))
