@@ -39,7 +39,7 @@ fn render_node(node: &Node, output: &Ident) -> TokenStream {
             let name_lit = LitStr::new(name, Span::call_site());
             let attributes = attributes
                 .iter()
-                .map(|attribute| render_attribute(attribute, output));
+                .map(|attribute| render_attribute(attribute, output, name));
             let child_statements = children.iter().map(|node| render_node(node, output));
 
             if SPECIAL_ELEMENTS.contains(&name.as_str()) {
@@ -148,12 +148,22 @@ fn render_node(node: &Node, output: &Ident) -> TokenStream {
     }
 }
 
-fn render_attribute(attribute: &Attribute, output: &Ident) -> TokenStream {
+fn render_attribute(attribute: &Attribute, output: &Ident, element_name: &str) -> TokenStream {
     let attribute_name: &mut String = &mut attribute.name.replace("_", "-").as_str().into();
     if attribute_name.contains("#") {
         attribute_name.replace_range(0..2, "");
     }
     let name_lit = LitStr::new(attribute_name, Span::call_site());
+
+    if element_name == "option" && attribute.name == "selected" {
+        if let AttributeValue::Expression(expression) = &attribute.value {
+            return quote! {
+                if #expression {
+                    #output.push_str(" selected");
+                }
+            };
+        }
+    }
 
     let value = match &attribute.value {
         AttributeValue::Literal(value) => {

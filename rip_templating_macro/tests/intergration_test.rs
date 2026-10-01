@@ -274,3 +274,21 @@ fn if_let() {
 
     assert_eq!(test, "<p>test</p>")
 }
+
+#[test]
+fn option_select() {
+    let selected = html! {
+        option {
+            selected: true,
+        }
+    };
+
+    let not_selected = html! {
+        option {
+            selected: false,
+        }
+    };
+
+    assert_eq!(selected, "<option selected></option>");
+    assert_eq!(not_selected, "<option></option>");
+}

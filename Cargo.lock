@@ -1883,14 +1883,14 @@ name = "rip_templating"
 version = "0.2.3"
 dependencies = [
  "axum",
- "rip_templating_macro 0.3.1",
+ "rip_templating_macro 0.3.2",
 ]
 
 [[package]]
 name = "rip_templating_macro"
-version = "0.3.1"
+version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "83bb7d006395d0c2098d7b412462e38e5b44a90791de0ae3fbcbc5bdc6d4285a"
+checksum = "ae11b92a5e09f7f888e841701c891a1e0088dcd066a612079e31a8feb26ee39e"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1899,7 +1899,7 @@ dependencies = [
 
 [[package]]
 name = "rip_templating_macro"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "proc-macro2",
  "quote",

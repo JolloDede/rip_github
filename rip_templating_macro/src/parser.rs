@@ -214,8 +214,10 @@ fn parse_attributes(input: ParseStream) -> Result<Vec<Attribute>> {
                 let content;
                 syn::braced!(content in input);
                 AttributeValue::Expression(content.parse()?)
-            } else {
+            } else if input.peek(LitStr) {
                 AttributeValue::Literal(input.parse::<LitStr>()?.value())
+            } else {
+                AttributeValue::Expression(input.call(syn::Expr::parse_without_eager_brace)?)
             };
             attributes.push(Attribute {
                 name: name.to_string(),

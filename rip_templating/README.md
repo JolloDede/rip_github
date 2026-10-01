@@ -159,6 +159,50 @@ assert!(list.contains("<li>One</li>"));
 assert!(list.contains("<li>Three</li>"));
 ```
 
+Loop sources can also be borrowed, which is useful for nested loops or when the
+collection must remain available after rendering:
+
+```rust
+use rip_templating::html;
+
+let groups = vec!["First", "Second"];
+let items = vec!["One", "Two"];
+
+let list = html! {
+    for group in &groups {
+        h2 { {group} }
+        ul {
+            for item in &items {
+                li { {item} }
+            }
+        }
+    }
+};
+
+assert!(list.contains("<h2>First</h2>"));
+assert!(list.contains("<li>Two</li>"));
+```
+
+### Boolean option attributes
+
+For an `option` element, `selected` is rendered as an HTML boolean attribute:
+`selected: true` produces `selected`, while `selected: false` omits it.
+
+```rust
+use rip_templating::html;
+
+let is_selected = true;
+
+let option = html! {
+    option {
+        selected: is_selected,
+        "Preferred option"
+    }
+};
+
+assert!(option.contains("<option selected>"));
+```
+
 ### Components
 
 ```rust
