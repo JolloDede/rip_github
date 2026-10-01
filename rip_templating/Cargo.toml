@@ -11,5 +11,5 @@ readme = "README.md"
 axum = ["dep:axum"]
 
 [dependencies]
-rip_templating_macro = "0.3.2"
+rip_templating_macro = "0.3.3"
 axum = { version = "0.8.9", optional = true }

@@ -292,3 +292,21 @@ fn option_select() {
     assert_eq!(selected, "<option selected></option>");
     assert_eq!(not_selected, "<option></option>");
 }
+
+#[test]
+fn autofocus() {
+    let autofocused = html! {
+        input {
+            autofocus: true,
+        }
+    };
+
+    let not_autofocused = html! {
+        button {
+            autofocus: false,
+        }
+    };
+
+    assert_eq!(autofocused, "<input autofocus></input>");
+    assert_eq!(not_autofocused, "<button></button>");
+}

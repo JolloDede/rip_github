@@ -2,10 +2,7 @@ use proc_macro2::{Ident, Span, TokenStream};
 use quote::quote;
 use syn::LitStr;
 
-use crate::{
-    Attribute, AttributeValue, ElseBranch, Node,
-    consts::SPECIAL_ELEMENTS,
-};
+use crate::{Attribute, AttributeValue, ElseBranch, Node, consts::SPECIAL_ELEMENTS};
 
 pub fn render(nodes: Vec<Node>) -> TokenStream {
     render_string(nodes)
@@ -107,10 +104,13 @@ fn render_node(node: &Node, output: &Ident) -> TokenStream {
             else_branch,
         } => {
             let then_statements = then_branch.iter().map(|node| render_node(node, output));
-            let else_statements: Option<Vec<TokenStream>> = else_branch.as_ref().map(|branch| match branch {
-                ElseBranch::Nodes(nodes) => nodes.iter().map(|node| render_node(node, output)).collect(),
-                ElseBranch::If(node) => vec![render_node(node, output)],
-            });
+            let else_statements: Option<Vec<TokenStream>> =
+                else_branch.as_ref().map(|branch| match branch {
+                    ElseBranch::Nodes(nodes) => {
+                        nodes.iter().map(|node| render_node(node, output)).collect()
+                    }
+                    ElseBranch::If(node) => vec![render_node(node, output)],
+                });
 
             if let Some(else_statements) = else_statements {
                 quote! {
@@ -163,6 +163,21 @@ fn render_attribute(attribute: &Attribute, output: &Ident, element_name: &str) -
                 }
             };
         }
+    }
+
+    match element_name {
+        "input" | "button" | "select" | "textarea" => {
+            if attribute.name == "autofocus" {
+                if let AttributeValue::Expression(expression) = &attribute.value {
+                    return quote! {
+                        if #expression {
+                            #output.push_str(" autofocus");
+                        }
+                    };
+                }
+            }
+        }
+        _ => {}
     }
 
     let value = match &attribute.value {
