@@ -175,6 +175,30 @@ fn loops() {
 }
 
 #[test]
+fn nested_loops() {
+    let lists = vec!["first", "second"];
+    let items = vec!["bla", "test"];
+
+    let test = html! {
+        for list in lists {
+            h1 { {list} }
+           ul {
+               for item in &items {
+                   li {
+                       {item}
+                   }
+               }
+           }
+        }
+    };
+
+    assert_eq!(
+        test,
+        "<h1>first</h1><ul><li>bla</li><li>test</li></ul><h1>second</h1><ul><li>bla</li><li>test</li></ul>"
+    );
+}
+
+#[test]
 fn expressions_as_attributes() {
     let class = "test";
 

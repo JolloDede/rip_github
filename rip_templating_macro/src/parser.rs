@@ -49,7 +49,7 @@ pub enum Node {
     },
     Loop {
         local: Ident,
-        list: Ident,
+        list: syn::Expr,
         children: Vec<Node>,
     },
     If {
@@ -117,7 +117,7 @@ impl Parse for Node {
             let _: Token![for] = input.parse()?;
             let local: Ident = input.parse()?;
             let _: Token![in] = input.parse()?;
-            let list: Ident = input.parse()?;
+            let list = input.call(syn::Expr::parse_without_eager_brace)?;
             let content;
             syn::braced!(content in input);
             let expression = parse_children(&content)?;
