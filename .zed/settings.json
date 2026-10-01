@@ -9,9 +9,9 @@
         "experimental": {
           "classRegex": ["class:\\s*\"([^\"]*)\""],
         },
-        "includeLanguages": {
-          "rust": "html",
-        },
+        // "includeLanguages": {
+        //   "rust": "html",
+        // },
         "tailwindCSS": {
           "experimental": {
             "classRegex": ["class:\\s*\"([^\"]*)\""],

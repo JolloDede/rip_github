@@ -2,7 +2,10 @@ use proc_macro2::{Ident, Span, TokenStream};
 use quote::quote;
 use syn::LitStr;
 
-use crate::{Attribute, AttributeValue, Node, consts::SPECIAL_ELEMENTS};
+use crate::{
+    Attribute, AttributeValue, ElseBranch, Node,
+    consts::SPECIAL_ELEMENTS,
+};
 
 pub fn render(nodes: Vec<Node>) -> TokenStream {
     render_string(nodes)
@@ -103,20 +106,42 @@ fn render_node(node: &Node, output: &Ident) -> TokenStream {
             then_branch,
             else_branch,
         } => {
-            if let Some(else_branch) = else_branch {
-                let else_expr = &else_branch.1;
+            let then_statements = then_branch.iter().map(|node| render_node(node, output));
+            let else_statements: Option<Vec<TokenStream>> = else_branch.as_ref().map(|branch| match branch {
+                ElseBranch::Nodes(nodes) => nodes.iter().map(|node| render_node(node, output)).collect(),
+                ElseBranch::If(node) => vec![render_node(node, output)],
+            });
+
+            if let Some(else_statements) = else_statements {
                 quote! {
                     if #condition {
-                        #output.push_str(&::std::string::ToString::to_string(&(#then_branch)));
+                        #(#then_statements)*
                     } else {
-                        #output.push_str(&::std::string::ToString::to_string(&(#else_expr)));
+                        #(#else_statements)*
                     }
                 }
             } else {
                 quote! {
                     if #condition {
-                        #output.push_str(&::std::string::ToString::to_string(&(#then_branch)));
+                        #(#then_statements)*
                     }
+                }
+            }
+        }
+        Node::Match { expression, arms } => {
+            let arms = arms.iter().map(|arm| {
+                let pattern = &arm.pattern;
+                let guard = arm.guard.as_ref().map(|guard| quote! { if #guard });
+                let body = arm.body.iter().map(|node| render_node(node, output));
+                quote! {
+                    #pattern #guard => {
+                        #(#body)*
+                    }
+                }
+            });
+            quote! {
+                match #expression {
+                    #(#arms),*
                 }
             }
         }

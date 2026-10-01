@@ -116,6 +116,9 @@ fn inline_condition() {
                 "test"
             }
         }
+        if true {
+            p {}
+        }
     };
 
     let test_false = html! {
@@ -136,7 +139,7 @@ fn inline_condition() {
         }
     };
 
-    assert_eq!(test_true, "<p>test</p>");
+    assert_eq!(test_true, "<p>test</p><p></p>");
     assert_eq!(test_false, "<p>test</p>");
     assert_eq!(test_bracket, "<p>test</p>");
 }
@@ -183,4 +186,52 @@ fn expressions_as_attributes() {
     };
 
     assert_eq!(test, "<p class=\"test\" name=\"test\"></p>")
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum States {
+    Stopped,
+    Starting,
+    Running,
+}
+
+#[test]
+fn match_statements() {
+    let state = States::Starting;
+
+    let test = html! {
+        p {
+            match state {
+               States::Starting => "starting" ,
+               States::Stopped => "stopped" ,
+               States::Running => "running" ,
+            }
+        }
+    };
+
+    assert_eq!(test, "<p>starting</p>")
+}
+
+#[test]
+fn control_flow_can_render_html_nodes() {
+    let state = States::Running;
+    let test = html! {
+        section {
+            if state == States::Running {
+                strong { "running" }
+            } else {
+                "stopped"
+            }
+            match state {
+                States::Starting => "starting",
+                States::Stopped => em { "stopped" },
+                States::Running => span { "running" },
+            }
+        }
+    };
+
+    assert_eq!(
+        test,
+        "<section><strong>running</strong><span>running</span></section>"
+    );
 }

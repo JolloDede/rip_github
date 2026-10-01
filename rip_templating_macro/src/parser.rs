@@ -4,7 +4,6 @@ use syn::Result;
 use syn::Token;
 use syn::parse::{Parse, ParseStream};
 use syn::token::Brace;
-use syn::token::For;
 
 use crate::consts::HTML_ATTRIBUTES;
 use crate::consts::HTMX_ATTRIBUTES;
@@ -55,9 +54,24 @@ pub enum Node {
     },
     If {
         condition: Box<syn::Expr>,
-        then_branch: syn::Block,
-        else_branch: Option<(syn::token::Else, Box<syn::Expr>)>,
+        then_branch: Vec<Node>,
+        else_branch: Option<ElseBranch>,
     },
+    Match {
+        expression: syn::Expr,
+        arms: Vec<MatchArm>,
+    },
+}
+
+pub enum ElseBranch {
+    Nodes(Vec<Node>),
+    If(Box<Node>),
+}
+
+pub struct MatchArm {
+    pub pattern: syn::Pat,
+    pub guard: Option<syn::Expr>,
+    pub body: Vec<Node>,
 }
 
 impl Parse for Node {
@@ -116,17 +130,59 @@ impl Parse for Node {
         }
 
         if input.peek(Token![if]) {
-            let expr: syn::Expr = input.parse()?;
-            match expr {
-                syn::Expr::If(expr_if) => {
-                    return Ok(Node::If {
-                        condition: expr_if.cond,
-                        then_branch: expr_if.then_branch,
-                        else_branch: expr_if.else_branch,
-                    });
+            input.parse::<Token![if]>()?;
+            let condition = input.call(syn::Expr::parse_without_eager_brace)?;
+            let content;
+            syn::braced!(content in input);
+            let then_branch = parse_children(&content)?;
+            let else_branch = if input.peek(Token![else]) {
+                input.parse::<Token![else]>()?;
+                if input.peek(Token![if]) {
+                    Some(ElseBranch::If(Box::new(input.parse()?)))
+                } else {
+                    let content;
+                    syn::braced!(content in input);
+                    Some(ElseBranch::Nodes(parse_children(&content)?))
                 }
-                _ => return Err(input.error("Failed to parse if statement")),
+            } else {
+                None
+            };
+
+            return Ok(Node::If {
+                condition: Box::new(condition),
+                then_branch,
+                else_branch,
+            });
+        }
+
+        if input.peek(Token![match]) {
+            input.parse::<Token![match]>()?;
+            let expression = input.call(syn::Expr::parse_without_eager_brace)?;
+            let content;
+            syn::braced!(content in input);
+            let mut arms = Vec::new();
+
+            while !content.is_empty() {
+                let pattern = content.call(syn::Pat::parse_multi)?;
+                let guard = if content.peek(Token![if]) {
+                    content.parse::<Token![if]>()?;
+                    Some(content.call(syn::Expr::parse_without_eager_brace)?)
+                } else {
+                    None
+                };
+                content.parse::<Token![=>]>()?;
+                let body = vec![content.parse()?];
+                if content.peek(Token![,]) {
+                    content.parse::<Token![,]>()?;
+                }
+                arms.push(MatchArm {
+                    pattern,
+                    guard,
+                    body,
+                });
             }
+
+            return Ok(Node::Match { expression, arms });
         }
 
         Err(input.error("expected string literal or element"))
