@@ -235,3 +235,18 @@ fn control_flow_can_render_html_nodes() {
         "<section><strong>running</strong><span>running</span></section>"
     );
 }
+
+#[test]
+fn if_let() {
+    let opt = Some("test");
+
+    let test = html! {
+        p {
+            if let Some(text) = opt {
+                {text}
+            }
+        }
+    };
+
+    assert_eq!(test, "<p>test</p>")
+}

@@ -16,14 +16,14 @@ Add this crate to your project:
 
 ```toml
 [dependencies]
-rip_templating = { version = "0.2.2" }
+rip_templating = { version = "0.2.3" }
 ```
 
 If you want Axum integration, enable the feature:
 
 ```toml
 [dependencies]
-rip_templating = { version = "0.2.2", features = ["axum"] }
+rip_templating = { version = "0.2.3", features = ["axum"] }
 ```
 
 ## Usage
@@ -66,7 +66,9 @@ assert!(button.contains("hx-get=\"/items\""));
 
 ### Conditionals
 
-Use Rust-like `if` and `else` blocks to render content conditionally:
+Use Rust-like `if`, `if let`, and `else` blocks to render content conditionally. Branches
+can contain any template nodes, including elements, text, expressions, loops, and
+components:
 
 ```rust
 use rip_templating::html;
@@ -84,6 +86,56 @@ let page = html! {
 };
 
 assert!(page.contains("Welcome back!"));
+```
+
+`if let` patterns can be used when rendering optional values:
+
+```rust
+use rip_templating::html;
+
+let username = Some("Ada");
+
+let page = html! {
+    p {
+        if let Some(name) = username {
+            "Welcome, "
+            {name}
+        } else {
+            "Please sign in."
+        }
+    }
+};
+
+assert!(page.contains("Welcome, Ada"));
+```
+
+### Match expressions
+
+Use `match` to select template content based on a Rust value. Match arms support
+normal Rust patterns and can render text, expressions, or complete HTML nodes:
+
+```rust
+use rip_templating::html;
+
+enum Status {
+    Loading,
+    Ready,
+    Failed,
+}
+
+let status = Status::Ready;
+
+let page = html! {
+    div {
+        match status {
+            Status::Loading => p { "Loading..." },
+            Status::Ready => strong { "Ready" },
+            Status::Failed => "Something went wrong.",
+        }
+    }
+};
+
+assert!(page.contains("<strong>Ready</strong>"));
 ```
 
 ### For loops
