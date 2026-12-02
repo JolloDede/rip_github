@@ -1,4 +1,4 @@
-use rip_templating_macro::{Component, html};
+use rip_templating_macro::html;
 
 #[test]
 fn basic() {
@@ -60,8 +60,7 @@ fn special_elements() {
     assert_eq!(test, "<img src=\"bla\" alt=\"bla\">");
 }
 
-#[Component]
-fn html_comp(children: Element) {
+fn html_comp(children: String) -> String {
     html! {
        html {
           {children}
@@ -172,6 +171,44 @@ fn loops() {
     };
 
     assert_eq!(test, "<ul><li>bla</li><li>test</li></ul>");
+}
+
+#[test]
+fn nested_tuple_deconstruction_in_loops() {
+    let list = vec![(("first", "last"), 2)];
+    let test = html! {
+        ul {
+            for ((first, last), count) in list {
+                li {
+                    p {{first}}
+                    p {{last}}
+                    p {{count}}
+                }
+            }
+        }
+    };
+
+    assert_eq!(test, "<ul><li><p>first</p><p>last</p><p>2</p></li></ul>");
+}
+
+#[test]
+fn deconstruction_in_loops() {
+    let list = vec![("name", "alter"), ("name 2", "neues alter")];
+    let test = html! {
+        ul {
+            for (name, alter) in list {
+                li {
+                    p {{name}}
+                    p {{alter}}
+                }
+            }
+        }
+    };
+
+    assert_eq!(
+        test,
+        "<ul><li><p>name</p><p>alter</p></li><li><p>name 2</p><p>neues alter</p></li></ul>"
+    );
 }
 
 #[test]

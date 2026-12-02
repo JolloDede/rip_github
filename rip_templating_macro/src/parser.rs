@@ -48,7 +48,7 @@ pub enum Node {
         children: Vec<Node>,
     },
     Loop {
-        local: Ident,
+        pattern: syn::Pat,
         list: syn::Expr,
         children: Vec<Node>,
     },
@@ -115,7 +115,7 @@ impl Parse for Node {
 
         if input.peek(Token![for]) {
             let _: Token![for] = input.parse()?;
-            let local: Ident = input.parse()?;
+            let pattern = input.call(syn::Pat::parse_single)?;
             let _: Token![in] = input.parse()?;
             let list = input.call(syn::Expr::parse_without_eager_brace)?;
             let content;
@@ -123,7 +123,7 @@ impl Parse for Node {
             let expression = parse_children(&content)?;
 
             return Ok(Node::Loop {
-                local,
+                pattern,
                 list,
                 children: expression,
             });

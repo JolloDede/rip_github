@@ -86,14 +86,14 @@ fn render_node(node: &Node, output: &Ident) -> TokenStream {
             }
         }
         Node::Loop {
-            local,
+            pattern,
             list,
             children,
         } => {
             let child_statements = children.iter().map(|node| render_node(node, output));
 
             quote! {
-                for #local in #list {
+                for #pattern in #list {
                     #(#child_statements)*
                 }
             }

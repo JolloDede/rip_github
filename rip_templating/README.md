@@ -5,7 +5,7 @@ A small Rust HTML templating library built around a proc-macro `html!` macro for
 ## Features
 
 - Declarative HTML generation with Rust-like syntax
-- Component support via the `#[Component]` attribute
+- Component support through ordinary functions that accept and return `String`
 - Automatic attribute rendering for HTML and HTMX attributes
 - Works in plain Rust and with `axum::response::Html`
 - Lightweight, no runtime templating engine required
@@ -16,14 +16,14 @@ Add this crate to your project:
 
 ```toml
 [dependencies]
-rip_templating = { version = "0.2.3" }
+rip_templating = { version = "0.4.0" }
 ```
 
 If you want Axum integration, enable the feature:
 
 ```toml
 [dependencies]
-rip_templating = { version = "0.2.3", features = ["axum"] }
+rip_templating = { version = "0.4.0", features = ["axum"] }
 ```
 
 ## Usage
@@ -183,6 +183,27 @@ assert!(list.contains("<h2>First</h2>"));
 assert!(list.contains("<li>Two</li>"));
 ```
 
+Loop patterns support tuple deconstruction, including nested tuples:
+
+```rust
+use rip_templating::html;
+
+let people = vec![("Ada", 36), ("Grace", 85)];
+let list = html! {
+    ul {
+        for (name, age) in people {
+            li {
+                {name}
+                ": "
+                {age}
+            }
+        }
+    }
+};
+
+assert!(list.contains("<li>Ada: 36</li>"));
+```
+
 ### Boolean option attributes
 
 For an `option` element, `selected` is rendered as an HTML boolean attribute:
@@ -205,11 +226,14 @@ assert!(option.contains("<option selected>"));
 
 ### Components
 
-```rust
-use rip_templating::{Component, html};
+Component functions are ordinary functions that accept rendered children as a
+`String` and return a `String`. Prefix the function name with `html_` so the
+template parser recognizes it as a component.
 
-#[Component]
-fn card(children: Element) {
+```rust
+use rip_templating::html;
+
+fn html_card(children: String) -> String {
     html! {
         div {
             class: "card",
@@ -219,7 +243,7 @@ fn card(children: Element) {
 }
 
 let output = html! {
-    card {
+    html_card {
         p { "Hello" }
     }
 };
