@@ -1,6 +1,6 @@
 [package]
 name = "rip_templating"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 author = "Dennis Lee <dennis.lee@gmx.ch>"
 license = "MIT"
@@ -11,5 +11,5 @@ readme = "README.md"
 axum = ["dep:axum"]
 
 [dependencies]
-rip_templating_macro = { version = "0.4.0", path = "../rip_templating_macro" }
+rip_templating_macro = { version = "0.5.0", path = "../rip_templating_macro" }
 axum = { version = "0.8.9", optional = true }

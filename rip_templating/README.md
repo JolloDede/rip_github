@@ -19,14 +19,14 @@ Add this crate to your project:
 
 ```toml
 [dependencies]
-rip_templating = { version = "0.4.0" }
+rip_templating = { version = "0.5.0" }
 ```
 
 If you want Axum integration, enable the feature:
 
 ```toml
 [dependencies]
-rip_templating = { version = "0.4.0", features = ["axum"] }
+rip_templating = { version = "0.5.0", features = ["axum"] }
 ```
 
 ## Usage
