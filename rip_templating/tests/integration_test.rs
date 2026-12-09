@@ -1,4 +1,4 @@
-use rip_templating_macro::html;
+use rip_templating::{Raw, Render, html};
 
 #[test]
 fn basic() {
@@ -60,7 +60,7 @@ fn special_elements() {
     assert_eq!(test, "<img src=\"bla\" alt=\"bla\">");
 }
 
-fn html_comp(children: String) -> String {
+fn html_comp(children: impl Render) -> impl Render {
     html! {
        html {
           {children}
@@ -149,7 +149,7 @@ fn mapping_lists() {
     let test = html! {
         ul {
             {
-                list.iter().map(|item| html! { li { {format!("{}", item)} } }).collect::<String>()
+                Raw(list.iter().map(|item| html! { li { {format!("{}", item)} } }.render()).collect::<String>())
             }
         }
     };
@@ -344,6 +344,192 @@ fn autofocus() {
         }
     };
 
-    assert_eq!(autofocused, "<input autofocus></input>");
+    assert_eq!(autofocused, "<input autofocus>");
     assert_eq!(not_autofocused, "<button></button>");
+}
+
+#[test]
+fn escapes_expressions() {
+    let title = "<script>alert('x')</script> & co";
+    let test = html! {
+        p { {title} }
+    };
+
+    assert_eq!(
+        test,
+        "<p>&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt; &amp; co</p>"
+    );
+}
+
+#[test]
+fn escapes_attribute_values() {
+    let class = "a\" onclick=\"evil()";
+    let test = html! {
+        div {
+            class: {class},
+            hx_vals: r#"{"id": 1}"#,
+        }
+    };
+
+    assert_eq!(
+        test,
+        "<div class=\"a&quot; onclick=&quot;evil()\" hx-vals=\"{&quot;id&quot;: 1}\"></div>"
+    );
+}
+
+#[test]
+fn escapes_text_literals() {
+    let test = html! {
+        p { "1 < 2 & 3 > 2" }
+    };
+
+    assert_eq!(test, "<p>1 &lt; 2 &amp; 3 &gt; 2</p>");
+}
+
+#[test]
+fn raw_is_not_escaped() {
+    let trusted = "<b>bold</b>";
+    let test = html! {
+        p { {Raw(trusted)} }
+    };
+
+    assert_eq!(test, "<p><b>bold</b></p>");
+}
+
+fn html_layout(children: impl Render) -> impl Render {
+    html! {
+        html {
+            body {
+                main { {children} }
+            }
+        }
+    }
+}
+
+fn html_card(children: impl Render) -> impl Render {
+    html! {
+        div {
+            class: "card",
+            {children}
+        }
+    }
+}
+
+#[test]
+fn nested_components_share_one_buffer() {
+    let items = vec!["one", "two"];
+    let test = html! {
+        html_layout {
+            for item in items {
+                html_card { p { {item} } }
+            }
+        }
+    };
+
+    assert_eq!(
+        test,
+        "<html><body><main><div class=\"card\"><p>one</p></div><div class=\"card\"><p>two</p></div></main></body></html>"
+    );
+}
+
+fn issue_row(title: &str, open: bool) -> impl Render + '_ {
+    html! {
+        li {
+            {title}
+            if open { span { "open" } }
+        }
+    }
+}
+
+#[test]
+fn components_with_arguments_can_be_spliced() {
+    let test = html! {
+        ul {
+            {issue_row("First", true)}
+            {issue_row("Second", false)}
+        }
+    };
+
+    assert_eq!(
+        test,
+        "<ul><li>First<span>open</span></li><li>Second</li></ul>"
+    );
+}
+
+#[test]
+fn markup_can_be_rendered_more_than_once() {
+    let names = vec![String::from("Ada"), String::from("Grace")];
+    let test = html! {
+        for name in names {
+            p { {name} }
+        }
+    };
+
+    assert_eq!(test.render(), "<p>Ada</p><p>Grace</p>");
+    assert_eq!(test.render(), "<p>Ada</p><p>Grace</p>");
+}
+
+#[test]
+fn void_elements_have_no_closing_tag() {
+    let test = html! {
+        input { r#type: "text", name: "username" }
+        br {}
+        meta { name: "viewport" }
+    };
+
+    assert_eq!(
+        test,
+        "<input type=\"text\" name=\"username\"><br><meta name=\"viewport\">"
+    );
+}
+
+#[test]
+fn boolean_attributes() {
+    let checked = true;
+    let disabled = false;
+    let test = html! {
+        input { r#type: "checkbox", checked: checked, disabled: disabled }
+    };
+
+    assert_eq!(test, "<input type=\"checkbox\" checked>");
+}
+
+#[test]
+fn else_if_chains() {
+    let n = 2;
+    let test = html! {
+        if n == 1 {
+            "one"
+        } else if n == 2 {
+            "two"
+        } else {
+            "many"
+        }
+    };
+
+    assert_eq!(test, "two");
+}
+
+#[test]
+fn render_into_string() {
+    let test: String = html! { p { "x" } }.into();
+    assert_eq!(test, "<p>x</p>");
+}
+
+#[test]
+fn loops_over_references_and_fields() {
+    struct Repo {
+        branches: Vec<&'static str>,
+    }
+    let repo = Repo {
+        branches: vec!["main", "dev"],
+    };
+    let slice: &[&str] = &["a", "b"];
+    let test = html! {
+        for branch in repo.branches { {branch} }
+        for item in slice { {item} }
+        for i in 0..2 { {i} }
+    };
+
+    assert_eq!(test, "maindevab01");
 }

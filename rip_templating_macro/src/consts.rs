@@ -1,4 +1,19 @@
-pub const SPECIAL_ELEMENTS: &[&str] = &["hr", "img"];
+/// Void elements: they have no closing tag and cannot have children.
+pub const VOID_ELEMENTS: &[&str] = &[
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track",
+    "wbr",
+];
+/// Boolean attributes: `name: {expr}` writes just ` name` when `expr` is true, and nothing when false.
+pub const BOOLEAN_ATTRIBUTES: &[&str] = &[
+    "autofocus",
+    "checked",
+    "disabled",
+    "hidden",
+    "multiple",
+    "readonly",
+    "required",
+    "selected",
+];
 pub const HTML_ATTRIBUTES: &[&str] = &["id", "name", "r#type", "class", "src", "alt"];
 pub const HTMX_ATTRIBUTES: &[&str] = &[
     "hx_boost",

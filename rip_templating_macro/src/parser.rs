@@ -7,7 +7,7 @@ use syn::token::Brace;
 
 use crate::consts::HTML_ATTRIBUTES;
 use crate::consts::HTMX_ATTRIBUTES;
-use crate::consts::SPECIAL_ELEMENTS;
+use crate::consts::VOID_ELEMENTS;
 
 pub struct HtmlInput {
     pub nodes: Vec<Node>,
@@ -82,10 +82,10 @@ impl Parse for Node {
             syn::braced!(content in input);
             let attributes = parse_attributes(&content)?;
             let children = parse_children(&content)?;
-            if SPECIAL_ELEMENTS.contains(&ident.to_string().as_str()) && !children.is_empty() {
+            if VOID_ELEMENTS.contains(&ident.to_string().as_str()) && !children.is_empty() {
                 return Err(input.error(format!(
                     "Elements in this list: {} dont have child elements",
-                    SPECIAL_ELEMENTS.join(",")
+                    VOID_ELEMENTS.join(",")
                 )));
             }
 
