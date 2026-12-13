@@ -16,7 +16,7 @@ pub mod models;
 
 pub type Db = SqlitePool;
 
-pub static MIGRATOR: Migrator = sqlx::migrate!("../migrations");
+pub static MIGRATOR: Migrator = sqlx::migrate!("../../migrations");
 
 /// Opens a pool for `database_url` with foreign keys enforced and runs any
 /// pending migrations.

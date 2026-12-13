@@ -1,15 +1,3 @@
-[package]
-name = "rip_github"
-version = "0.1.0"
-edition = "2024"
-author = "Dennis Lee <dennis.lee@gmx.ch>"
-license = "MIT"
-description = ""
-
 [workspace]
-members = [".", "rip_templating", "rip_templating_macro", "server"]
-
-[dependencies]
-dotenv = "0.15.0"
-# bewerbungs_tool_api = { path = "api" }
-server = { path = "server" }
+resolver = "3"
+members = ["apps/*", "crates/*"]

@@ -3,14 +3,19 @@ name = "server"
 version = "0.1.0"
 edition = "2024"
 
+[[bin]]
+name = "rip_github"
+path = "src/main.rs"
+
 [dependencies]
 anyhow = "1.0.102"
 axum = "0.8.9"
 chrono = { version = "0.4", features = ["serde"] }
 serde = { version = "1.0.228", features = ["derive"] }
 sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "sqlite", "chrono", "macros", "migrate"] }
+dotenv = "0.15.0"
 tokio = { version = "1.52.3", features = ["macros", "rt-multi-thread"] }
 tower-http = { version = "0.6.11", features = ["trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-rip_templating = { version = "0.5.0", path = "../rip_templating", features = ["axum"] }
+rip_templating = { version = "0.5.0", path = "../../crates/rip_templating", features = ["axum"] }
