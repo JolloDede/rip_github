@@ -7,11 +7,9 @@ license = "MIT"
 description = ""
 
 [workspace]
-members = [".", "rip_templating", "rip_templating_macro", "migration", "entity", "server"]
+members = [".", "rip_templating", "rip_templating_macro", "server"]
 
 [dependencies]
 dotenv = "0.15.0"
 # bewerbungs_tool_api = { path = "api" }
-migration = { path = "migration" }
-entity = { path = "entity" }
 server = { path = "server" }

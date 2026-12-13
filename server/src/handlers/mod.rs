@@ -2,7 +2,7 @@ use axum::{Router, http::StatusCode, response::Html, routing::get};
 use rip_templating::html;
 use tower_http::trace::TraceLayer;
 
-pub fn router() -> Router {
+pub fn router() -> Router<crate::AppState> {
     Router::new()
         .route("/", get(|| async { "Ok" }))
         .route(

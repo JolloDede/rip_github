@@ -1,9 +1,9 @@
-
 run:
     cargo run
 
-generate_entity:
-    sea-orm-cli generate entity --output-dir ./entity/src --lib --compact-format --with-serde both
-
+# Migrations also run automatically when the server starts.
 migrate:
-    sea-orm-cli migrate up
+    sqlx migrate run
+
+new_migration name:
+    sqlx migrate add -r {{name}}

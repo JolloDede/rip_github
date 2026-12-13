@@ -1,0 +1,151 @@
+//! Database access with plain sqlx.
+//!
+//! The schema lives in `migrations/*.sql` at the workspace root and is
+//! embedded into the binary by [`sqlx::migrate!`]. Add a new migration with
+//! `sqlx migrate add -r <name>` (from sqlx-cli) and it is picked up on the
+//! next build.
+
+use std::str::FromStr;
+
+use sqlx::{
+    migrate::Migrator,
+    sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions},
+};
+
+pub mod models;
+
+pub type Db = SqlitePool;
+
+pub static MIGRATOR: Migrator = sqlx::migrate!("../migrations");
+
+/// Opens a pool for `database_url` with foreign keys enforced and runs any
+/// pending migrations.
+pub async fn connect(database_url: &str) -> anyhow::Result<Db> {
+    let options = SqliteConnectOptions::from_str(database_url)?
+        .create_if_missing(true)
+        .foreign_keys(true);
+
+    let pool = SqlitePoolOptions::new().connect_with(options).await?;
+    MIGRATOR.run(&pool).await?;
+
+    Ok(pool)
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::Utc;
+
+    use super::models::*;
+    use super::*;
+
+    async fn test_db() -> Db {
+        // A single connection, since every `:memory:` connection is its own database.
+        let options = SqliteConnectOptions::from_str("sqlite::memory:")
+            .unwrap()
+            .foreign_keys(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .unwrap();
+        MIGRATOR.run(&pool).await.unwrap();
+        pool
+    }
+
+    #[tokio::test]
+    async fn migrations_run_and_rows_round_trip() {
+        let db = test_db().await;
+        let now = Utc::now();
+
+        let repo: Repo = sqlx::query_as(
+            "INSERT INTO repo (name, path, remote_url, created_at) VALUES (?, ?, ?, ?) RETURNING *",
+        )
+        .bind("rip_git")
+        .bind("/srv/git/rip_git.git")
+        .bind(None::<String>)
+        .bind(now)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(repo.name, "rip_git");
+        assert_eq!(repo.remote_url, None);
+        assert_eq!(repo.created_at, now);
+
+        let user: User = sqlx::query_as(
+            r#"INSERT INTO "user" (username, e_mail, created_at, role) VALUES (?, ?, ?, ?) RETURNING *"#,
+        )
+        .bind("dennis")
+        .bind("dennis@example.com")
+        .bind(now)
+        .bind("admin")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(user.last_login, None);
+
+        let branch: Branch =
+            sqlx::query_as("INSERT INTO branch (repo_id, name) VALUES (?, ?) RETURNING *")
+                .bind(repo.id)
+                .bind("main")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert!(!branch.is_default);
+
+        let issue: Issue = sqlx::query_as(
+            "INSERT INTO issue (title, description, status, priority, created_at, updated_at, reporter_id, repo_id)
+             VALUES (?, ?, 'open', 'low', ?, ?, ?, ?) RETURNING *",
+        )
+        .bind("Drop SeaORM")
+        .bind("Use plain sqlx")
+        .bind(now)
+        .bind(now)
+        .bind(user.id)
+        .bind(repo.id)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(issue.assignee_id, None);
+
+        // ON DELETE CASCADE from repo removes its branches and issues.
+        sqlx::query("DELETE FROM repo WHERE id = ?")
+            .bind(repo.id)
+            .execute(&db)
+            .await
+            .unwrap();
+        let remaining: Vec<Branch> = sqlx::query_as("SELECT * FROM branch")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+        assert!(remaining.is_empty());
+        let (issues,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM issue")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(issues, 0);
+    }
+
+    #[tokio::test]
+    async fn foreign_keys_are_enforced() {
+        let db = test_db().await;
+        let result = sqlx::query("INSERT INTO branch (repo_id, name) VALUES (?, ?)")
+            .bind(999)
+            .bind("main")
+            .execute(&db)
+            .await;
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn migrations_revert_cleanly() {
+        let db = test_db().await;
+        MIGRATOR.undo(&db, 0).await.unwrap();
+        let (tables,): (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_sqlx%' ESCAPE '\\' AND name != 'sqlite_sequence'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(tables, 0);
+    }
+}

@@ -7,6 +7,6 @@ use axum::{
     response::IntoResponse,
 };
 
-pub fn api_handler() -> Router {
+pub fn api_handler() -> Router<crate::AppState> {
     Router::new()
 }

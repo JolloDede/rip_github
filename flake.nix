@@ -40,7 +40,7 @@
 
               pkgs.just
 
-              pkgs.sea-orm-cli
+              pkgs.sqlx-cli
               pkgs.tailwindcss_4
               pkgs.tailwindcss-language-server
             ];

@@ -12,6 +12,7 @@ use tower_http::{classify::ServerErrorsFailureClass, trace::TraceLayer};
 use tracing::{Span, info_span};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
+pub mod db;
 mod api;
 use api::*;
 mod handlers;
@@ -39,6 +40,12 @@ async fn start() -> anyhow::Result<()> {
                 .with_thread_names(false),
         )
         .init();
+
+    let database_url = env::var("DATABASE_URL")
+        .unwrap_or_else(|_| "sqlite://target/db.sqlite?mode=rwc".to_string());
+    let state = AppState {
+        db: db::connect(&database_url).await?,
+    };
 
     let app = router().nest("/api", api_handler()).layer(
         TraceLayer::new_for_http()
@@ -78,13 +85,20 @@ async fn start() -> anyhow::Result<()> {
                     tracing::error!("something went wrong")
                 },
             ),
-    );
+    )
+    .with_state(state);
 
     let port = env::var("API_PORT").unwrap_or("8080".to_string());
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{}", port)).await?;
     axum::serve(listener, app).await?;
 
     Ok(())
+}
+
+/// Shared state handed to every handler via `axum::extract::State`.
+#[derive(Clone)]
+pub struct AppState {
+    pub db: db::Db,
 }
 
 pub fn main() {
