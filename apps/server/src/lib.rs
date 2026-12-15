@@ -47,7 +47,7 @@ async fn start() -> anyhow::Result<()> {
         db: db::connect(&database_url).await?,
     };
 
-    let app = router().nest("/api", api_handler()).layer(
+    let app = router().nest(rip_api::API_PREFIX, api_handler()).layer(
         TraceLayer::new_for_http()
             .make_span_with(|request: &Request<_>| {
                 // Log the matched route's path (with placeholders not filled in).
@@ -88,7 +88,7 @@ async fn start() -> anyhow::Result<()> {
     )
     .with_state(state);
 
-    let port = env::var("API_PORT").unwrap_or("8080".to_string());
+    let port = rip_api::api_port();
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{}", port)).await?;
     axum::serve(listener, app).await?;
 

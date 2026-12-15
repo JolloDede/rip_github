@@ -1,0 +1,89 @@
+//! Everything the server and the git hooks have to agree on: where the API
+//! lives, how to reach it, and the JSON bodies they send each other.
+//!
+//! The server mounts its API router at [`API_PREFIX`] and each endpoint at its
+//! route const; the hooks build their URLs from the same consts, so a path
+//! only ever changes in one place.
+
+use std::env;
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+/// Where the server nests its API router.
+pub const API_PREFIX: &str = "/api";
+
+/// `POST`: insert a commit, body is a [`NewCommit`]. Relative to [`API_PREFIX`].
+pub const COMMITS_ROUTE: &str = "/commits";
+
+/// Port the server listens on when [`API_PORT_ENV`] is not set.
+pub const DEFAULT_API_PORT: u16 = 8080;
+
+/// Env var holding the port the server listens on.
+pub const API_PORT_ENV: &str = "API_PORT";
+
+/// Env var a hook reads to find the server, for example `http://git.example.com:8080`.
+/// When it is not set, hooks use `http://127.0.0.1:<API_PORT or DEFAULT_API_PORT>`.
+pub const SERVER_URL_ENV: &str = "RIP_SERVER_URL";
+
+/// The port the server should listen on, from [`API_PORT_ENV`] or [`DEFAULT_API_PORT`].
+pub fn api_port() -> String {
+    env::var(API_PORT_ENV).unwrap_or_else(|_| DEFAULT_API_PORT.to_string())
+}
+
+/// The server's base URL, without a trailing slash, as a hook should reach it.
+pub fn server_url() -> String {
+    env::var(SERVER_URL_ENV)
+        .map(|url| url.trim_end_matches('/').to_string())
+        .unwrap_or_else(|_| format!("http://127.0.0.1:{}", api_port()))
+}
+
+/// Full URL of an API route, for example `api_url("http://localhost:8080", COMMITS_ROUTE)`.
+pub fn api_url(server_url: &str, route: &str) -> String {
+    format!("{server_url}{API_PREFIX}{route}")
+}
+
+/// A commit that was pushed, as the post-receive hook sends it to [`COMMITS_ROUTE`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewCommit {
+    /// Path of the bare repository on the server, matches `repo.path`.
+    pub repo_path: String,
+    pub hash_id: String,
+    pub author_name: String,
+    pub author_email: String,
+    pub message: String,
+    /// Author date.
+    pub timestamp: DateTime<Utc>,
+    /// The ref the push updated, for example `refs/heads/main`.
+    pub ref_name: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn api_url_joins_prefix_and_route() {
+        assert_eq!(
+            api_url("http://127.0.0.1:8080", COMMITS_ROUTE),
+            "http://127.0.0.1:8080/api/commits"
+        );
+    }
+
+    #[test]
+    fn new_commit_round_trips_through_json() {
+        let commit = NewCommit {
+            repo_path: "/srv/git/rip_git.git".into(),
+            hash_id: "0545934ee7c995916b90433cf1018178f1035249".into(),
+            author_name: "Ada".into(),
+            author_email: "ada@example.com".into(),
+            message: "test\n".into(),
+            timestamp: DateTime::parse_from_rfc3339("2026-12-15T20:15:21+01:00")
+                .unwrap()
+                .to_utc(),
+            ref_name: "refs/heads/main".into(),
+        };
+        let json = serde_json::to_string(&commit).unwrap();
+        assert_eq!(serde_json::from_str::<NewCommit>(&json).unwrap(), commit);
+    }
+}

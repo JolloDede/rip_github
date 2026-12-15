@@ -1,0 +1,11 @@
+[package]
+name = "post_recieve_hook"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+chrono = "0.4"
+rip_api = { path = "../../crates/rip_api" }
+# Plain HTTP only: the hook talks to the local server, and leaving out TLS
+# avoids building aws-lc (needs cmake) in the nix shell.
+ureq = { version = "3.6.0", default-features = false, features = ["json"] }
