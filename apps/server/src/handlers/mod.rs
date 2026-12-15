@@ -1,10 +1,15 @@
-use axum::{Router, http::StatusCode, response::Html, routing::get};
+use axum::{Router, response::IntoResponse, routing::get};
 use rip_templating::html;
-use tower_http::trace::TraceLayer;
+
+mod auth;
+mod layout;
+
+pub use auth::CurrentUser;
+use layout::html_layout;
 
 pub fn router() -> Router<crate::AppState> {
     Router::new()
-        .route("/", get(|| async { "Ok" }))
+        .route("/", get(home))
         .route(
             "/test",
             get(|| async {
@@ -15,31 +20,30 @@ pub fn router() -> Router<crate::AppState> {
                 )
             }),
         )
-        .route("/login", get(get_login_form))
+        .merge(auth::router())
 }
 
-fn base_layout() {
-    html!(
-        @Body
-    )
-}
-
-async fn get_login_form() -> Result<Html<String>, StatusCode> {
-    Ok(html!(
-        @layout(base_layout) {
-        form {
-            label {
-                class: "",
-                span {
-                    "Username"
+async fn home(user: Option<CurrentUser>) -> impl IntoResponse {
+    html! {
+        html_layout {
+            h1 { "rip_git" }
+            if let Some(CurrentUser(user)) = &user {
+                p {
+                    "Signed in as "
+                    strong { {user.username.as_str()} }
                 }
-                input {
-                    r#type: "text",
-                    id: "username",
-                    name: "username",
+                form {
+                    method: "post",
+                    action: "/logout",
+                    button { r#type: "submit", "Sign out" }
+                }
+            } else {
+                p {
+                    a { href: "/login", "Sign in" }
+                    " or "
+                    a { href: "/register", "create an account" }
                 }
             }
         }
-        }
-    ))
+    }
 }

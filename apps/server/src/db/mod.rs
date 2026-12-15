@@ -12,6 +12,7 @@ use sqlx::{
     sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions},
 };
 
+pub mod auth;
 pub mod models;
 
 pub type Db = SqlitePool;

@@ -9,14 +9,59 @@ CREATE TABLE IF NOT EXISTS repo (
     created_at  TIMESTAMP NOT NULL
 );
 
+-- A user can sign in with a password, with one or more OAuth providers, or
+-- both. password_hash is NULL for users who only ever signed in through a
+-- provider. Each provider link is a row in oauth_account, so adding a
+-- provider later (GitHub, GitLab, Google, ...) needs no schema change.
 CREATE TABLE IF NOT EXISTS "user" (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
-    username    TEXT NOT NULL,
-    e_mail      TEXT NOT NULL,
-    created_at  TIMESTAMP NOT NULL,
-    last_login  TIMESTAMP,
-    role        TEXT NOT NULL
+    id             INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+    username       TEXT NOT NULL,
+    e_mail         TEXT NOT NULL,
+    created_at     TIMESTAMP NOT NULL,
+    last_login     TIMESTAMP,
+    role           TEXT NOT NULL,
+    -- Argon2 PHC string.
+    password_hash  TEXT
 );
+
+-- Usernames and e-mail addresses are compared case-insensitively.
+CREATE UNIQUE INDEX IF NOT EXISTS user_username_unique ON "user" (username COLLATE NOCASE);
+CREATE UNIQUE INDEX IF NOT EXISTS user_e_mail_unique ON "user" (e_mail COLLATE NOCASE);
+
+CREATE TABLE IF NOT EXISTS oauth_account (
+    id                   INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+    user_id              INTEGER NOT NULL,
+    -- Short provider name, such as 'github'.
+    provider             TEXT NOT NULL,
+    -- The provider's stable id for the account (the OIDC 'sub', GitHub's numeric id, ...).
+    provider_account_id  TEXT NOT NULL,
+    -- What the provider reported at the last login, for display only.
+    provider_username    TEXT,
+    provider_e_mail      TEXT,
+    access_token         TEXT,
+    refresh_token        TEXT,
+    token_expires_at     TIMESTAMP,
+    created_at           TIMESTAMP NOT NULL,
+    updated_at           TIMESTAMP NOT NULL,
+    CONSTRAINT oauth_account_provider_unique UNIQUE (provider, provider_account_id),
+    CONSTRAINT fk_oauth_account_user FOREIGN KEY (user_id)
+        REFERENCES "user" (id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS oauth_account_user_id ON oauth_account (user_id);
+
+-- Logged-in browser sessions. The cookie holds a random token; only its
+-- SHA-256 is stored, so a leaked database does not hand out live sessions.
+CREATE TABLE IF NOT EXISTS session (
+    token_hash  TEXT PRIMARY KEY NOT NULL,
+    user_id     INTEGER NOT NULL,
+    created_at  TIMESTAMP NOT NULL,
+    expires_at  TIMESTAMP NOT NULL,
+    CONSTRAINT fk_session_user FOREIGN KEY (user_id)
+        REFERENCES "user" (id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS session_user_id ON session (user_id);
 
 CREATE TABLE IF NOT EXISTS author (
     id       INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,

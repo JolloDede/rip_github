@@ -22,6 +22,36 @@ pub struct User {
     pub created_at: DateTime<Utc>,
     pub last_login: Option<DateTime<Utc>>,
     pub role: String,
+    /// Argon2 PHC string. `None` for users who only sign in through an OAuth provider.
+    #[serde(skip_serializing, default)]
+    pub password_hash: Option<String>,
+}
+
+/// A link between a user and an account at an OAuth provider, such as GitHub.
+#[derive(Clone, Debug, PartialEq, Eq, FromRow, Serialize, Deserialize)]
+pub struct OauthAccount {
+    pub id: i64,
+    pub user_id: i64,
+    pub provider: String,
+    pub provider_account_id: String,
+    pub provider_username: Option<String>,
+    pub provider_e_mail: Option<String>,
+    #[serde(skip_serializing, default)]
+    pub access_token: Option<String>,
+    #[serde(skip_serializing, default)]
+    pub refresh_token: Option<String>,
+    pub token_expires_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// A logged-in browser session. Only the SHA-256 of the cookie's token is stored.
+#[derive(Clone, Debug, PartialEq, Eq, FromRow)]
+pub struct Session {
+    pub token_hash: String,
+    pub user_id: i64,
+    pub created_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, FromRow, Serialize, Deserialize)]
