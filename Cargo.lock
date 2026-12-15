@@ -1194,6 +1194,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "rip_logger"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "bytes",
+ "http",
+ "http-body",
+ "pin-project-lite",
+ "tokio",
+ "tower",
+ "tower-layer",
+ "tower-service",
+]
+
+[[package]]
 name = "rip_templating"
 version = "0.5.0"
 dependencies = [
@@ -1323,6 +1338,7 @@ dependencies = [
  "chrono",
  "dotenv",
  "rip_api",
+ "rip_logger",
  "rip_templating",
  "serde",
  "sqlx",
