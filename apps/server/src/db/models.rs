@@ -2,16 +2,25 @@
 //! so `sqlx::query_as::<_, Repo>("SELECT * FROM repo")` maps directly.
 
 use chrono::{DateTime, Utc};
+use rip_api::Visibility;
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 
+/// A bare git repository on disk. The API shows it as a `rip_api::RepoInfo`,
+/// which also needs the owner's username.
 #[derive(Clone, Debug, PartialEq, Eq, FromRow, Serialize, Deserialize)]
 pub struct Repo {
     pub id: i64,
+    /// Passes `rip_api::validate_repo_name`; unique per owner, ignoring case.
     pub name: String,
+    /// Absolute path of the bare repository, from `rip_api::repo_disk_path`. Unique.
     pub path: String,
     pub remote_url: Option<String>,
     pub created_at: DateTime<Utc>,
+    /// `None` only for repositories that existed before repositories had owners.
+    pub owner_id: Option<i64>,
+    pub description: String,
+    pub visibility: Visibility,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, FromRow, Serialize, Deserialize)]

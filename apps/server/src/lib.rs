@@ -1,10 +1,11 @@
-use std::env;
+use std::{env, path::PathBuf};
 
 use axum::{http::StatusCode, response::IntoResponse};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 mod api;
 pub mod db;
+pub mod repos;
 use api::*;
 mod handlers;
 use handlers::*;
@@ -36,6 +37,7 @@ async fn start() -> anyhow::Result<()> {
         .unwrap_or_else(|_| "sqlite://target/db.sqlite?mode=rwc".to_string());
     let state = AppState {
         db: db::connect(&database_url).await?,
+        repos_root: rip_api::repos_root(),
     };
 
     // Volleyball-style request/response lines, see crates/rip_logger.
@@ -55,6 +57,8 @@ async fn start() -> anyhow::Result<()> {
 #[derive(Clone)]
 pub struct AppState {
     pub db: db::Db,
+    /// Directory bare repositories are created under, see `rip_api::repos_root`.
+    pub repos_root: PathBuf,
 }
 
 pub fn main() {

@@ -17,7 +17,7 @@ dotenv = "0.15.0"
 tokio = { version = "1.52.3", features = ["macros", "rt-multi-thread"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-rip_api = { path = "../../crates/rip_api" }
+rip_api = { path = "../../crates/rip_api", features = ["sqlx"] }
 rip_logger = { path = "../../crates/rip_logger" }
 rip_templating = { version = "0.5.0", path = "../../crates/rip_templating", features = ["axum"] }
 argon2 = "0.5"
