@@ -50,7 +50,7 @@ const PASSWORD_MAX: usize = 1024;
 
 /// Names that would clash with top-level routes if user pages move to `/{username}`.
 const RESERVED_USERNAMES: &[&str] = &[
-    "admin", "api", "assets", "login", "logout", "register", "settings", "static", "test",
+    "admin", "api", "assets", "login", "logout", "new", "register", "settings", "static", "test",
 ];
 
 pub fn router() -> Router<AppState> {

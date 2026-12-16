@@ -10,6 +10,9 @@ use std::env;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+pub mod repo;
+pub use repo::*;
+
 /// Where the server nests its API router.
 pub const API_PREFIX: &str = "/api";
 

@@ -127,6 +127,81 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn repo_names_are_unique_per_owner_ignoring_case() {
+        let db = test_db().await;
+        let now = Utc::now();
+        let mut owners = Vec::new();
+        for name in ["ada", "bob"] {
+            let user: User = sqlx::query_as(
+                r#"INSERT INTO "user" (username, e_mail, created_at, role) VALUES (?, ?, ?, 'user') RETURNING *"#,
+            )
+            .bind(name)
+            .bind(format!("{name}@example.com"))
+            .bind(now)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+            owners.push(user);
+        }
+        let insert = |owner: i64, name: &'static str, path: &'static str| {
+            sqlx::query_as::<_, Repo>(
+                "INSERT INTO repo (owner_id, name, description, visibility, path, created_at)
+                 VALUES (?, ?, 'desc', ?, ?, ?) RETURNING *",
+            )
+            .bind(owner)
+            .bind(name)
+            .bind(rip_api::Visibility::Private)
+            .bind(path)
+            .bind(now)
+            .fetch_one(&db)
+        };
+
+        let repo = insert(owners[0].id, "Site", "/r/ada/Site.git").await.unwrap();
+        assert_eq!(repo.owner_id, Some(owners[0].id));
+        assert_eq!(repo.visibility, rip_api::Visibility::Private);
+        assert_eq!(repo.description, "desc");
+
+        // Same owner, name differs only in case: refused.
+        assert!(insert(owners[0].id, "site", "/r/ada/site.git").await.is_err());
+        // Another owner may use the name.
+        insert(owners[1].id, "site", "/r/bob/site.git").await.unwrap();
+        // Two rows never share a path.
+        assert!(insert(owners[1].id, "other", "/r/bob/site.git").await.is_err());
+
+        // Columns added later default sensibly, and visibility is checked.
+        let legacy: Repo = sqlx::query_as(
+            "INSERT INTO repo (name, path, created_at) VALUES ('old', '/r/old.git', ?) RETURNING *",
+        )
+        .bind(now)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(legacy.owner_id, None);
+        assert_eq!(legacy.visibility, rip_api::Visibility::Public);
+        assert_eq!(legacy.description, "");
+        let bad = sqlx::query(
+            "INSERT INTO repo (name, path, created_at, visibility) VALUES ('x', '/r/x.git', ?, 'secret')",
+        )
+        .bind(now)
+        .execute(&db)
+        .await;
+        assert!(bad.is_err());
+
+        // Deleting the owner deletes their repositories.
+        sqlx::query(r#"DELETE FROM "user" WHERE id = ?"#)
+            .bind(owners[0].id)
+            .execute(&db)
+            .await
+            .unwrap();
+        let (left,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM repo WHERE owner_id = ?")
+            .bind(owners[0].id)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(left, 0);
+    }
+
+    #[tokio::test]
     async fn foreign_keys_are_enforced() {
         let db = test_db().await;
         let result = sqlx::query("INSERT INTO branch (repo_id, name) VALUES (?, ?)")
