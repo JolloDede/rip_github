@@ -6,6 +6,8 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 mod api;
 pub mod db;
 pub mod repos;
+#[cfg(test)]
+mod test_util;
 use api::*;
 mod handlers;
 use handlers::*;

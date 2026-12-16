@@ -1400,10 +1400,12 @@ dependencies = [
  "rip_logger",
  "rip_templating",
  "serde",
+ "serde_json",
  "sha2",
  "sqlx",
  "time",
  "tokio",
+ "tower",
  "tracing",
  "tracing-subscriber",
 ]
