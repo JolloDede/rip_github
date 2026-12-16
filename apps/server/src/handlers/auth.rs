@@ -448,7 +448,7 @@ fn redirect(headers: &HeaderMap, to: &'static str) -> Response {
     }
 }
 
-fn is_htmx(headers: &HeaderMap) -> bool {
+pub(super) fn is_htmx(headers: &HeaderMap) -> bool {
     headers.get("HX-Request").is_some_and(|value| value == "true")
 }
 
