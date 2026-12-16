@@ -3,6 +3,7 @@ use rip_templating::html;
 
 mod auth;
 mod layout;
+mod repo;
 
 pub use auth::CurrentUser;
 use layout::html_layout;
@@ -21,6 +22,7 @@ pub fn router() -> Router<crate::AppState> {
             }),
         )
         .merge(auth::router())
+        .merge(repo::router())
 }
 
 async fn home(user: Option<CurrentUser>) -> impl IntoResponse {
@@ -32,6 +34,7 @@ async fn home(user: Option<CurrentUser>) -> impl IntoResponse {
                     "Signed in as "
                     strong { {user.username.as_str()} }
                 }
+                p { a { href: rip_api::NEW_REPO_PAGE, "New repository" } }
                 form {
                     method: "post",
                     action: "/logout",
