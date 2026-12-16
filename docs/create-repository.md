@@ -103,6 +103,11 @@ after the init succeeds. A unique violation on the name index becomes
 Handlers map `Rejected(e)` to `e.status()` with `ApiErrorBody::from(e)` (API) or
 the form re-rendered with `e.to_string()` next to `e.field()` (HTML), and
 `Internal` to `500` with `ApiErrorBody::internal()` after logging it.
+A JSON body that does not parse as a `CreateRepoRequest` gets axum's status for
+it (`400`, `415` or `422`) with an `ApiErrorBody` whose code is `invalid_body`.
+The API checks the session before the body, so a logged-out request is always `401`.
+An existing directory at the target path is never reused or removed: that is
+`Internal`, and the row is rolled back.
 
 ## Split
 

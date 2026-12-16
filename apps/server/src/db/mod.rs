@@ -38,20 +38,7 @@ mod tests {
 
     use super::models::*;
     use super::*;
-
-    async fn test_db() -> Db {
-        // A single connection, since every `:memory:` connection is its own database.
-        let options = SqliteConnectOptions::from_str("sqlite::memory:")
-            .unwrap()
-            .foreign_keys(true);
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect_with(options)
-            .await
-            .unwrap();
-        MIGRATOR.run(&pool).await.unwrap();
-        pool
-    }
+    use crate::test_util::test_db;
 
     #[tokio::test]
     async fn migrations_run_and_rows_round_trip() {
