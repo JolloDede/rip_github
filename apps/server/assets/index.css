@@ -1,1 +1,67 @@
 @import "tailwindcss";
+
+/* The class names live in string literals in the Rust handlers. */
+@source "../src";
+
+/* `dark:` follows the `.dark` class on <html> (set from the OS setting in layout.rs). */
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  /* Typography */
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  /* Brand palette: fuchsia */
+  --color-brand-50: #fdf4ff;
+  --color-brand-100: #fae8ff;
+  --color-brand-400: #e879f9;
+  --color-brand-500: #d946ef;
+  --color-brand-600: #c026d3;
+  --color-brand-700: #a21caf;
+
+  /* Semantic tokens mapped to CSS variables for runtime theme switching */
+  --color-canvas: var(--surface-canvas);
+  --color-surface: var(--surface-card);
+  --color-surface-muted: var(--surface-muted);
+  --color-ink: var(--text-primary);
+  --color-ink-muted: var(--text-secondary);
+  --color-line: var(--border-subtle);
+  --color-accent: var(--accent-primary);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-ink: var(--accent-text);
+
+  /* Status tokens */
+  --color-success: #16a34a;
+  --color-warning: #d97706;
+  --color-danger: #dc2626;
+
+  /* Radii & elevation */
+  --radius-card: 0.75rem;
+  --radius-control: 0.5rem;
+  --shadow-card: 0 1px 2px 0 rgb(15 23 42 / 0.06), 0 1px 3px 0 rgb(15 23 42 / 0.08);
+}
+
+:root {
+  --surface-canvas: #f8fafc;
+  --surface-card: #ffffff;
+  --surface-muted: #f1f5f9;
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --border-subtle: #e2e8f0;
+  /* 600 rather than 500 so white text on accent buttons stays readable. */
+  --accent-primary: var(--color-brand-600);
+  --accent-hover: var(--color-brand-700);
+  --accent-text: #ffffff;
+}
+
+.dark {
+  --surface-canvas: #0b1120;
+  --surface-card: #111827;
+  --surface-muted: #1e293b;
+  --text-primary: #f8fafc;
+  --text-secondary: #94a3b8;
+  --border-subtle: #1f2937;
+  --accent-primary: var(--color-brand-500);
+  --accent-hover: var(--color-brand-400);
+  --accent-text: #0b1120;
+}
