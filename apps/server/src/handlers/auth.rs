@@ -28,7 +28,7 @@ use rip_templating::{Render, html};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use super::layout::html_layout;
+use super::{layout::html_layout, style};
 use crate::{
     AppState,
     db::{self, auth::CreateUserError, models::User},
@@ -152,11 +152,12 @@ async fn login(
 fn login_page_markup<'a>(form: &'a LoginForm, error: Option<&'a str>) -> impl IntoResponse + 'a {
     html! {
         html_layout {
-            h1 { "Sign in" }
+            h1 { class: style::H1, "Sign in" }
             {login_form(form, error)}
             p {
+                class: style::MUTED,
                 "New here? "
-                a { href: "/register", "Create an account" }
+                a { class: style::LINK, href: "/register", "Create an account" }
             }
         }
     }
@@ -165,6 +166,7 @@ fn login_page_markup<'a>(form: &'a LoginForm, error: Option<&'a str>) -> impl In
 fn login_form<'a>(form: &'a LoginForm, error: Option<&'a str>) -> impl Render + 'a {
     html! {
         form {
+            class: style::FORM,
             method: "post",
             action: "/login",
             hx_post: "/login",
@@ -172,10 +174,12 @@ fn login_form<'a>(form: &'a LoginForm, error: Option<&'a str>) -> impl Render + 
             hx_swap: "outerHTML",
             {form_error_message(error)}
             label {
+                class: style::LABEL,
                 r#for: "login",
                 "Username or e-mail"
             }
             input {
+                class: style::INPUT,
                 r#type: "text",
                 id: "login",
                 name: "login",
@@ -185,17 +189,19 @@ fn login_form<'a>(form: &'a LoginForm, error: Option<&'a str>) -> impl Render + 
                 required: true,
             }
             label {
+                class: style::LABEL,
                 r#for: "password",
                 "Password"
             }
             input {
+                class: style::INPUT,
                 r#type: "password",
                 id: "password",
                 name: "password",
                 autocomplete: "current-password",
                 required: true,
             }
-            button { r#type: "submit", "Sign in" }
+            button { class: style::BUTTON, r#type: "submit", "Sign in" }
         }
     }
 }
@@ -319,11 +325,12 @@ fn register_page_markup<'a>(
 ) -> impl IntoResponse + 'a {
     html! {
         html_layout {
-            h1 { "Create an account" }
+            h1 { class: style::H1, "Create an account" }
             {register_form(form, error)}
             p {
+                class: style::MUTED,
                 "Already have an account? "
-                a { href: "/login", "Sign in" }
+                a { class: style::LINK, href: "/login", "Sign in" }
             }
         }
     }
@@ -332,6 +339,7 @@ fn register_page_markup<'a>(
 fn register_form<'a>(form: &'a RegisterForm, error: Option<&'a str>) -> impl Render + 'a {
     html! {
         form {
+            class: style::FORM,
             method: "post",
             action: "/register",
             hx_post: "/register",
@@ -339,10 +347,12 @@ fn register_form<'a>(form: &'a RegisterForm, error: Option<&'a str>) -> impl Ren
             hx_swap: "outerHTML",
             {form_error_message(error)}
             label {
+                class: style::LABEL,
                 r#for: "username",
                 "Username"
             }
             input {
+                class: style::INPUT,
                 r#type: "text",
                 id: "username",
                 name: "username",
@@ -353,10 +363,12 @@ fn register_form<'a>(form: &'a RegisterForm, error: Option<&'a str>) -> impl Ren
                 required: true,
             }
             label {
+                class: style::LABEL,
                 r#for: "e_mail",
                 "E-mail"
             }
             input {
+                class: style::INPUT,
                 r#type: "email",
                 id: "e_mail",
                 name: "e_mail",
@@ -365,10 +377,12 @@ fn register_form<'a>(form: &'a RegisterForm, error: Option<&'a str>) -> impl Ren
                 required: true,
             }
             label {
+                class: style::LABEL,
                 r#for: "password",
                 "Password"
             }
             input {
+                class: style::INPUT,
                 r#type: "password",
                 id: "password",
                 name: "password",
@@ -377,10 +391,12 @@ fn register_form<'a>(form: &'a RegisterForm, error: Option<&'a str>) -> impl Ren
                 required: true,
             }
             label {
+                class: style::LABEL,
                 r#for: "password_confirm",
                 "Repeat password"
             }
             input {
+                class: style::INPUT,
                 r#type: "password",
                 id: "password_confirm",
                 name: "password_confirm",
@@ -388,7 +404,7 @@ fn register_form<'a>(form: &'a RegisterForm, error: Option<&'a str>) -> impl Ren
                 minlength: "8",
                 required: true,
             }
-            button { r#type: "submit", "Create account" }
+            button { class: style::BUTTON, r#type: "submit", "Create account" }
         }
     }
 }
@@ -418,7 +434,7 @@ async fn logout(
 fn form_error_message(error: Option<&str>) -> impl Render + '_ {
     html! {
         if let Some(error) = error {
-            p { role: "alert", class: "form-error", {error} }
+            p { role: "alert", class: style::ERROR, {error} }
         }
     }
 }

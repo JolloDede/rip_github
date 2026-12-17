@@ -19,7 +19,7 @@ use rip_api::{
 };
 use rip_templating::{Render, html};
 
-use super::{CurrentUser, auth::is_htmx, layout::html_layout};
+use super::{CurrentUser, auth::is_htmx, layout::html_layout, style};
 use crate::{
     AppState,
     repos::{self, CreateRepoFailure},
@@ -71,9 +71,9 @@ fn new_repo_page_markup(
 ) -> impl IntoResponse + '_ {
     html! {
         html_layout {
-            h1 { "Create a new repository" }
+            h1 { class: style::H1, "Create a new repository" }
             {new_repo_form(owner, &form, error)}
-            p { a { href: "/", "Cancel" } }
+            p { class: style::MUTED, a { class: style::LINK, href: "/", "Cancel" } }
         }
     }
 }
@@ -87,20 +87,24 @@ fn new_repo_form<'a>(
     let description_error = error.filter(|e| e.field() == "description");
     html! {
         form {
+            class: style::FORM,
             method: "post",
             action: NEW_REPO_PAGE,
             hx_post: NEW_REPO_PAGE,
             hx_target: "this",
             hx_swap: "outerHTML",
             p {
+                class: style::MUTED,
                 "Owner: "
-                strong { {owner} }
+                strong { class: "text-ink", {owner} }
             }
             label {
+                class: style::LABEL,
                 r#for: "name",
                 "Repository name"
             }
             input {
+                class: style::INPUT,
                 r#type: "text",
                 id: "name",
                 name: "name",
@@ -115,14 +119,17 @@ fn new_repo_form<'a>(
             }
             small {
                 id: "name-help",
+                class: style::HELP,
                 "Letters, digits, '-', '_' and '.'; may not start with '.' or end with '.git'."
             }
             {field_error("name-error", name_error)}
             label {
+                class: style::LABEL,
                 r#for: "description",
                 "Description (optional)"
             }
             input {
+                class: style::INPUT,
                 r#type: "text",
                 id: "description",
                 name: "description",
@@ -132,21 +139,23 @@ fn new_repo_form<'a>(
             }
             {field_error("description-error", description_error)}
             fieldset {
-                legend { "Visibility" }
+                class: style::FIELDSET,
+                legend { class: style::LEGEND, "Visibility" }
                 for visibility in Visibility::ALL.into_iter() {
                     label {
+                        class: style::RADIO_LABEL,
                         input {
+                            class: style::RADIO,
                             r#type: "radio",
                             name: "visibility",
                             value: {visibility.as_str()},
                             checked: {form.visibility == visibility},
                         }
-                        " "
                         {visibility_label(visibility)}
                     }
                 }
             }
-            button { r#type: "submit", "Create repository" }
+            button { class: style::BUTTON, r#type: "submit", "Create repository" }
         }
     }
 }
@@ -165,7 +174,7 @@ fn aria_invalid(error: Option<CreateRepoError>) -> &'static str {
 fn field_error(id: &'static str, error: Option<CreateRepoError>) -> impl Render {
     html! {
         if let Some(error) = error {
-            p { id: id, role: "alert", class: "form-error", {error.to_string()} }
+            p { id: id, role: "alert", class: style::ERROR, {error.to_string()} }
         }
     }
 }
@@ -182,11 +191,12 @@ async fn repo_page_view(
     html! {
         html_layout {
             h1 {
+                class: style::H1,
                 {owner.as_str()}
                 " / "
                 strong { {repo.as_str()} }
             }
-            p { "This repository is empty." }
+            p { class: style::MUTED, "This repository is empty." }
         }
     }
 }

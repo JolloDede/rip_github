@@ -40,6 +40,7 @@
 
               pkgs.just
 
+              pkgs.cargo-watch
               pkgs.sqlx-cli
               pkgs.tailwindcss_4
               pkgs.tailwindcss-language-server
