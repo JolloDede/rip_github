@@ -45,11 +45,6 @@ pub const BUTTON: &str = "inline-flex items-center justify-center rounded-contro
     focus-visible:ring-offset-canvas \
     disabled:opacity-60";
 
-/// A quiet button, such as "Sign out".
-pub const BUTTON_SECONDARY: &str = "inline-flex items-center justify-center rounded-control \
-    border border-line bg-surface px-4 py-2 font-medium text-ink shadow-card \
-    hover:border-accent hover:text-accent \
-    focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/40";
 
 pub const LINK: &str = "font-medium text-accent underline-offset-4 hover:text-accent-hover hover:underline";
 
@@ -59,3 +54,39 @@ pub const MUTED: &str = "text-sm text-ink-muted";
 /// A form-level or field-level error message.
 pub const ERROR: &str = "form-error rounded-control border border-danger/40 bg-danger/10 \
     px-3 py-2 text-sm text-danger";
+
+/// The top navigation bar (`layout::navbar`).
+pub const NAV: &str = "sticky top-0 z-20 border-b border-line bg-surface/90 backdrop-blur";
+
+pub const NAV_INNER: &str = "mx-auto flex h-14 max-w-5xl items-center justify-between gap-4 px-4";
+
+/// The site name on the left of the bar.
+pub const NAV_BRAND: &str = "text-lg font-bold tracking-tight text-accent hover:text-accent-hover";
+
+/// A plain text link in the bar ("Sign in").
+pub const NAV_LINK: &str = "rounded-control px-3 py-2 text-sm font-medium text-ink hover:text-accent";
+
+/// The `<summary>` that opens a nav dropdown ("+", the user's name).
+pub const NAV_BUTTON: &str = "flex cursor-pointer list-none items-center gap-1 rounded-control \
+    border border-line bg-surface px-3 py-1.5 text-sm font-medium text-ink shadow-card select-none \
+    [&::-webkit-details-marker]:hidden \
+    hover:border-accent hover:text-accent group-open:border-accent group-open:text-accent \
+    focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/40";
+
+/// The small "▾" next to a dropdown's label; flips while it is open.
+pub const CARET: &str = "text-xs text-ink-muted transition-transform group-open:rotate-180";
+
+/// A `<details>` dropdown in the nav bar.
+pub const DROPDOWN: &str = "group relative";
+
+/// The panel a dropdown opens, aligned to its right edge.
+pub const DROPDOWN_MENU: &str = "absolute right-0 mt-2 w-56 overflow-hidden rounded-card \
+    border border-line bg-surface py-1 shadow-card";
+
+/// A line of muted text at the top of a dropdown ("Signed in as ...").
+pub const DROPDOWN_HEADER: &str = "border-b border-line px-4 py-2 text-sm text-ink-muted";
+
+/// A link or button inside a dropdown.
+pub const DROPDOWN_ITEM: &str = "block w-full px-4 py-2 text-left text-sm text-ink \
+    hover:bg-brand-50 hover:text-accent dark:hover:bg-surface-muted \
+    focus:outline-none focus-visible:bg-brand-50 dark:focus-visible:bg-surface-muted";

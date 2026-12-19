@@ -1,7 +1,7 @@
 use axum::{
     Router,
     http::{StatusCode, header},
-    response::IntoResponse,
+    response::{IntoResponse, Response},
     routing::get,
 };
 use rip_templating::html;
@@ -12,7 +12,7 @@ mod repo;
 mod style;
 
 pub use auth::CurrentUser;
-use layout::html_layout;
+use layout::page;
 
 pub fn router() -> Router<crate::AppState> {
     Router::new()
@@ -32,39 +32,28 @@ pub fn router() -> Router<crate::AppState> {
         .merge(repo::router())
 }
 
-async fn home(user: Option<CurrentUser>) -> impl IntoResponse {
-    html! {
-        html_layout {
-            h1 { class: style::H1, "rip_git" }
-            if let Some(CurrentUser(user)) = &user {
-                p {
-                    class: style::MUTED,
-                    "Signed in as "
-                    strong { class: "text-ink", {user.username.as_str()} }
-                }
-                div {
-                    class: "flex items-center gap-3",
-                    a {
-                        class: style::BUTTON,
-                        href: rip_api::NEW_REPO_PAGE,
-                        "New repository"
-                    }
-                    form {
-                        method: "post",
-                        action: "/logout",
-                        button { class: style::BUTTON_SECONDARY, r#type: "submit", "Sign out" }
-                    }
-                }
-            } else {
-                p {
-                    class: style::MUTED,
-                    a { class: style::LINK, href: "/login", "Sign in" }
-                    " or "
-                    a { class: style::LINK, href: "/register", "create an account" }
-                }
+async fn home(user: Option<CurrentUser>) -> Response {
+    let user = user.map(|CurrentUser(user)| user);
+    let user = user.as_ref();
+    page(user, html! {
+        h1 { class: style::H1, "rip_git" }
+        if let Some(user) = user {
+            p {
+                class: style::MUTED,
+                "Welcome back, "
+                strong { class: "text-ink", {user.username.as_str()} }
+                ". Create a repository from the + menu at the top."
+            }
+        } else {
+            p {
+                class: style::MUTED,
+                a { class: style::LINK, href: "/login", "Sign in" }
+                " or "
+                a { class: style::LINK, href: "/register", "create an account" }
             }
         }
-    }
+    })
+    .into_response()
 }
 
 /// The Tailwind build of `assets/index.css`. It is read from disk on every

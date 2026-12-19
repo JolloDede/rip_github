@@ -19,9 +19,10 @@ use rip_api::{
 };
 use rip_templating::{Render, html};
 
-use super::{CurrentUser, auth::is_htmx, layout::html_layout, style};
+use super::{CurrentUser, auth::is_htmx, layout::page, style};
 use crate::{
     AppState,
+    db::models::User,
     repos::{self, CreateRepoFailure},
 };
 
@@ -36,7 +37,7 @@ pub fn router() -> Router<AppState> {
 // ---------------------------------------------------------------------------
 
 async fn new_repo_page(CurrentUser(user): CurrentUser) -> Response {
-    new_repo_page_markup(&user.username, CreateRepoRequest::default(), None).into_response()
+    new_repo_page_markup(&user, CreateRepoRequest::default(), None).into_response()
 }
 
 async fn new_repo(
@@ -60,22 +61,20 @@ async fn new_repo(
         // htmx only swaps 2xx responses, so the bare form goes back with a 200.
         Ok(Html(new_repo_form(&user.username, &form, Some(error)).render()).into_response())
     } else {
-        Ok((status, new_repo_page_markup(&user.username, form, Some(error))).into_response())
+        Ok((status, new_repo_page_markup(&user, form, Some(error))).into_response())
     }
 }
 
 fn new_repo_page_markup(
-    owner: &str,
+    user: &User,
     form: CreateRepoRequest,
     error: Option<CreateRepoError>,
 ) -> impl IntoResponse + '_ {
-    html! {
-        html_layout {
-            h1 { class: style::H1, "Create a new repository" }
-            {new_repo_form(owner, &form, error)}
-            p { class: style::MUTED, a { class: style::LINK, href: "/", "Cancel" } }
-        }
-    }
+    page(Some(user), html! {
+        h1 { class: style::H1, "Create a new repository" }
+        {new_repo_form(&user.username, &form, error)}
+        p { class: style::MUTED, a { class: style::LINK, href: "/", "Cancel" } }
+    })
 }
 
 fn new_repo_form<'a>(
@@ -185,20 +184,19 @@ fn field_error(id: &'static str, error: Option<CreateRepoError>) -> impl Render 
 
 /// Placeholder until repositories can be browsed: shows whose repository this is.
 async fn repo_page_view(
-    _user: CurrentUser,
+    CurrentUser(user): CurrentUser,
     Path((owner, repo)): Path<(String, String)>,
-) -> impl IntoResponse {
-    html! {
-        html_layout {
-            h1 {
-                class: style::H1,
-                {owner.as_str()}
-                " / "
-                strong { {repo.as_str()} }
-            }
-            p { class: style::MUTED, "This repository is empty." }
+) -> Response {
+    page(Some(&user), html! {
+        h1 {
+            class: style::H1,
+            {owner.as_str()}
+            " / "
+            strong { {repo.as_str()} }
         }
-    }
+        p { class: style::MUTED, "This repository is empty." }
+    })
+    .into_response()
 }
 
 // ---------------------------------------------------------------------------
