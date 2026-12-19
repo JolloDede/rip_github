@@ -8,3 +8,5 @@ tmp
 
 # Tailwind build, see `just css`
 apps/server/assets/output.css
+
+.pgdata
