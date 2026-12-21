@@ -14,6 +14,7 @@ use sqlx::{
 
 pub mod auth;
 pub mod models;
+pub mod tokens;
 
 pub type Db = SqlitePool;
 

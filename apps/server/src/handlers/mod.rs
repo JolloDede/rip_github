@@ -11,6 +11,7 @@ mod auth;
 mod layout;
 mod repo;
 mod style;
+mod tokens;
 
 pub use auth::CurrentUser;
 use layout::page;
@@ -31,6 +32,7 @@ pub fn router() -> Router<crate::AppState> {
         )
         .merge(auth::router())
         .merge(repo::router())
+        .merge(tokens::router())
 }
 
 async fn home(user: Option<CurrentUser>) -> Response {
