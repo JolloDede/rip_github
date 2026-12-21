@@ -4,6 +4,7 @@ use axum::{http::StatusCode, response::IntoResponse};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 mod api;
+pub mod access;
 pub mod db;
 pub mod repos;
 #[cfg(test)]
