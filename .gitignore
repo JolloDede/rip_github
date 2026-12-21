@@ -10,3 +10,6 @@ tmp
 apps/server/assets/output.css
 
 .pgdata
+
+# Local data: the SQLite database and the bare repositories, see .env
+/data

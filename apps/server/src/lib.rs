@@ -36,7 +36,7 @@ async fn start() -> anyhow::Result<()> {
         .init();
 
     let database_url = env::var("DATABASE_URL")
-        .unwrap_or_else(|_| "sqlite://target/db.sqlite?mode=rwc".to_string());
+        .unwrap_or_else(|_| "sqlite://data/db.sqlite?mode=rwc".to_string());
     let state = AppState {
         db: db::connect(&database_url).await?,
         repos_root: rip_api::repos_root(),
