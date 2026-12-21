@@ -55,7 +55,7 @@ struct ApiErrorBody { code: String, message: String, field: Option<String> }
 ```
 
 Helpers: `repo_page(owner, name)`, `repos_root()` (env `RIP_REPOS_ROOT`, default
-`target/repos`), `repo_disk_path(root, owner, name)` = `<root>/<owner>/<name>.git`.
+`data/repos`), `repo_disk_path(root, owner, name)` = `<root>/<owner>/<name>.git`.
 
 ## Validation rules
 

@@ -43,7 +43,7 @@ pub fn repo_page(owner: &str, name: &str) -> String {
 pub const REPOS_ROOT_ENV: &str = "RIP_REPOS_ROOT";
 
 /// Used when [`REPOS_ROOT_ENV`] is not set, relative to the server's working directory.
-pub const DEFAULT_REPOS_ROOT: &str = "target/repos";
+pub const DEFAULT_REPOS_ROOT: &str = "data/repos";
 
 /// The repositories root from [`REPOS_ROOT_ENV`] or [`DEFAULT_REPOS_ROOT`].
 pub fn repos_root() -> PathBuf {

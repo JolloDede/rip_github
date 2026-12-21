@@ -26,6 +26,13 @@ pub async fn connect(database_url: &str) -> anyhow::Result<Db> {
         .create_if_missing(true)
         .foreign_keys(true);
 
+    // SQLite creates the database file but not the folder it sits in.
+    if let Some(parent) = options.get_filename().parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+
     let pool = SqlitePoolOptions::new().connect_with(options).await?;
     MIGRATOR.run(&pool).await?;
 
