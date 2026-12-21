@@ -90,3 +90,33 @@ pub const DROPDOWN_HEADER: &str = "border-b border-line px-4 py-2 text-sm text-i
 pub const DROPDOWN_ITEM: &str = "block w-full px-4 py-2 text-left text-sm text-ink \
     hover:bg-brand-50 hover:text-accent dark:hover:bg-surface-muted \
     focus:outline-none focus-visible:bg-brand-50 dark:focus-visible:bg-surface-muted";
+
+/// A section heading under the page title ("Your repositories").
+pub const H2: &str = "text-lg font-semibold tracking-tight text-ink";
+
+/// The stack of repository cards on the home page.
+pub const REPO_LIST: &str = "flex flex-col gap-3";
+
+/// One repository in a list: the whole card links to its page.
+pub const REPO_CARD: &str = "group flex flex-col gap-2 rounded-card border border-line bg-surface p-4 \
+    shadow-card transition-colors hover:border-accent \
+    focus:outline-none focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/40";
+
+/// The repository's name on a card.
+pub const REPO_CARD_TITLE: &str =
+    "min-w-0 truncate font-semibold text-accent group-hover:text-accent-hover";
+
+/// The repository's description on a card.
+pub const REPO_CARD_DESCRIPTION: &str = "line-clamp-2 text-sm text-ink-muted";
+
+/// The "Public" pill on a card.
+pub const BADGE: &str = "shrink-0 rounded-full border border-line px-2 py-0.5 text-xs font-medium \
+    text-ink-muted";
+
+/// The "Private" pill on a card, in the accent color.
+pub const BADGE_ACCENT: &str = "shrink-0 rounded-full border border-accent/40 bg-brand-50 px-2 \
+    py-0.5 text-xs font-medium text-accent dark:bg-accent/10";
+
+/// The card shown in place of the list when there are no repositories.
+pub const EMPTY_CARD: &str = "flex flex-col items-start gap-3 rounded-card border border-dashed \
+    border-line bg-surface p-6 text-sm text-ink-muted";

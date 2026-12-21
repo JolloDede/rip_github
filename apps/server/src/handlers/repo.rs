@@ -22,7 +22,7 @@ use rip_templating::{Render, html};
 use super::{CurrentUser, auth::is_htmx, layout::page, style};
 use crate::{
     AppState,
-    db::models::User,
+    db::models::{Repo, User},
     repos::{self, CreateRepoFailure},
 };
 
@@ -179,6 +179,76 @@ fn field_error(id: &'static str, error: Option<CreateRepoError>) -> impl Render 
 }
 
 // ---------------------------------------------------------------------------
+// Repository list
+// ---------------------------------------------------------------------------
+
+/// `owner`'s repositories under a "Your repositories" heading, one card each,
+/// or a card pointing at the "new repository" form when there are none.
+pub(super) fn repo_list<'a>(owner: &'a str, repos: &'a [Repo]) -> impl Render + 'a {
+    html! {
+        section {
+            class: "flex flex-col gap-3",
+            aria_labelledby: "repos-heading",
+            div {
+                class: "flex items-center justify-between gap-4",
+                h2 { id: "repos-heading", class: style::H2, "Your repositories" }
+                if !repos.is_empty() {
+                    a { class: style::BUTTON, href: NEW_REPO_PAGE, "New" }
+                }
+            }
+            if repos.is_empty() {
+                div {
+                    class: style::EMPTY_CARD,
+                    p { "You don't have any repositories yet." }
+                    a { class: style::BUTTON, href: NEW_REPO_PAGE, "Create a repository" }
+                }
+            } else {
+                ul {
+                    class: style::REPO_LIST,
+                    for repo in repos.iter() {
+                        li { {repo_card(owner, repo)} }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One repository as a card that links to its page: name, visibility,
+/// description and creation date.
+fn repo_card<'a>(owner: &'a str, repo: &'a Repo) -> impl Render + 'a {
+    let private = repo.visibility == Visibility::Private;
+    html! {
+        a {
+            class: style::REPO_CARD,
+            href: {repo_page(owner, &repo.name)},
+            div {
+                class: "flex items-center justify-between gap-3",
+                h3 { class: style::REPO_CARD_TITLE, {repo.name.as_str()} }
+                if private {
+                    span { class: style::BADGE_ACCENT, "Private" }
+                } else {
+                    span { class: style::BADGE, "Public" }
+                }
+            }
+            if repo.description.is_empty() {
+                p { class: "text-sm italic text-ink-muted", "No description" }
+            } else {
+                p { class: style::REPO_CARD_DESCRIPTION, {repo.description.as_str()} }
+            }
+            p {
+                class: "text-xs text-ink-muted",
+                "Created "
+                time {
+                    datetime: {repo.created_at.to_rfc3339()},
+                    {repo.created_at.format("%b %-d, %Y")}
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Repository page
 // ---------------------------------------------------------------------------
 
@@ -222,4 +292,49 @@ fn redirect(headers: &HeaderMap, to: &str) -> Response {
 fn internal_error(err: impl std::fmt::Display) -> Response {
     tracing::error!("repo: {err}");
     (StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong").into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::Utc;
+
+    use super::*;
+
+    fn repo(id: i64, name: &str, description: &str, visibility: Visibility) -> Repo {
+        Repo {
+            id,
+            name: name.into(),
+            path: format!("/r/ada/{name}.git"),
+            remote_url: None,
+            created_at: Utc::now(),
+            owner_id: Some(1),
+            description: description.into(),
+            visibility,
+        }
+    }
+
+    #[test]
+    fn each_repository_is_a_card_linking_to_its_page() {
+        let repos = [
+            repo(1, "site", "My <site>", Visibility::Public),
+            repo(2, "notes", "", Visibility::Private),
+        ];
+        let html = repo_list("ada", &repos).render();
+        assert_eq!(html.matches(style::REPO_CARD).count(), 2);
+        assert!(html.contains("href=\"/ada/site\""));
+        assert!(html.contains("href=\"/ada/notes\""));
+        assert!(html.contains("My &lt;site&gt;"));
+        assert!(html.contains("No description"));
+        assert!(html.contains(">Public<"));
+        assert!(html.contains(">Private<"));
+        assert!(!html.contains("any repositories yet"));
+    }
+
+    #[test]
+    fn no_repositories_shows_an_empty_card() {
+        let html = repo_list("ada", &[]).render();
+        assert!(html.contains("any repositories yet"));
+        assert!(html.contains(&format!("href=\"{NEW_REPO_PAGE}\"")));
+        assert!(!html.contains(style::REPO_CARD));
+    }
 }
