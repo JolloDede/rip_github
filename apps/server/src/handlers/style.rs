@@ -120,3 +120,24 @@ pub const BADGE_ACCENT: &str = "shrink-0 rounded-full border border-accent/40 bg
 /// The card shown in place of the list when there are no repositories.
 pub const EMPTY_CARD: &str = "flex flex-col items-start gap-3 rounded-card border border-dashed \
     border-line bg-surface p-6 text-sm text-ink-muted";
+
+/// A smaller primary button, for next to a section heading.
+pub const BUTTON_SMALL: &str = "inline-flex items-center justify-center rounded-control \
+    bg-accent px-3 py-1.5 text-sm font-medium text-accent-ink shadow-card \
+    hover:bg-accent-hover \
+    focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:ring-offset-2 \
+    focus-visible:ring-offset-canvas";
+
+/// The grey count pill after a heading ("Repositories 3").
+pub const COUNT: &str = "ml-1 rounded-full bg-surface-muted px-2 py-0.5 align-middle text-xs \
+    font-medium text-ink-muted";
+
+/// The avatar and name at the top of a profile page.
+pub const PROFILE_HEADER: &str = "flex items-center gap-4";
+
+/// The round initial standing in for a profile picture.
+pub const AVATAR: &str = "flex size-16 shrink-0 items-center justify-center rounded-full \
+    bg-brand-100 text-2xl font-bold text-accent ring-2 ring-accent/30 dark:bg-accent/15";
+
+/// The username on a profile page.
+pub const PROFILE_NAME: &str = "truncate text-2xl font-bold tracking-tight text-ink";

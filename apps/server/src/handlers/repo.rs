@@ -1,4 +1,5 @@
-//! Creating a repository from the browser, and the repository page it leads to.
+//! Creating a repository from the browser, the repository page it leads to,
+//! and the profile page that lists a user's repositories as cards.
 //!
 //! `GET /new` shows the form, `POST /new` takes it as a urlencoded
 //! [`CreateRepoRequest`] and hands it to [`crate::repos::create_repo`], the same
@@ -15,13 +16,13 @@ use axum::{
 };
 use rip_api::{
     CreateRepoError, CreateRepoRequest, NEW_REPO_PAGE, REPO_DESCRIPTION_MAX, REPO_NAME_MAX,
-    REPO_PAGE_ROUTE, Visibility, repo_page,
+    REPO_PAGE_ROUTE, USER_PAGE_ROUTE, Visibility, repo_page,
 };
 use rip_templating::{Render, html};
 
 use super::{CurrentUser, auth::is_htmx, layout::page, style};
 use crate::{
-    AppState,
+    AppState, db,
     db::models::{Repo, User},
     repos::{self, CreateRepoFailure},
 };
@@ -29,6 +30,7 @@ use crate::{
 pub fn router() -> Router<AppState> {
     Router::new()
         .route(NEW_REPO_PAGE, get(new_repo_page).post(new_repo))
+        .route(USER_PAGE_ROUTE, get(profile_page))
         .route(REPO_PAGE_ROUTE, get(repo_page_view))
 }
 
@@ -179,28 +181,102 @@ fn field_error(id: &'static str, error: Option<CreateRepoError>) -> impl Render 
 }
 
 // ---------------------------------------------------------------------------
-// Repository list
+// Profile page
 // ---------------------------------------------------------------------------
 
-/// `owner`'s repositories under a "Your repositories" heading, one card each,
-/// or a card pointing at the "new repository" form when there are none.
-pub(super) fn repo_list<'a>(owner: &'a str, repos: &'a [Repo]) -> impl Render + 'a {
+/// `GET /{owner}`: who `owner` is and their repositories as cards. Their own
+/// profile shows every repository; anyone else's only the public ones.
+async fn profile_page(
+    State(state): State<AppState>,
+    CurrentUser(viewer): CurrentUser,
+    Path(owner): Path<String>,
+) -> Response {
+    let owner = match db::auth::user_by_username(&state.db, &owner).await {
+        Ok(Some(owner)) => owner,
+        Ok(None) => return not_found(&viewer),
+        Err(err) => return internal_error(err),
+    };
+    let mut repos = match repos::repos_owned_by(&state.db, owner.id).await {
+        Ok(repos) => repos,
+        Err(err) => return internal_error(err),
+    };
+    let own = viewer.id == owner.id;
+    if !own {
+        repos.retain(|repo| repo.visibility == Visibility::Public);
+    }
+
+    page(Some(&viewer), html! {
+        div {
+            class: style::PROFILE_HEADER,
+            span {
+                class: style::AVATAR,
+                aria_hidden: "true",
+                {initial(&owner.username)}
+            }
+            div {
+                class: "min-w-0",
+                h1 { class: style::PROFILE_NAME, {owner.username.as_str()} }
+                p {
+                    class: style::MUTED,
+                    "Joined "
+                    time {
+                        datetime: {owner.created_at.to_rfc3339()},
+                        {owner.created_at.format("%b %-d, %Y")}
+                    }
+                }
+            }
+        }
+        {repo_list(&owner.username, &repos, own)}
+    })
+    .into_response()
+}
+
+/// The first letter of `username`, upper-cased, for the avatar circle.
+fn initial(username: &str) -> String {
+    username.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default()
+}
+
+fn not_found(viewer: &User) -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        page(Some(viewer), html! {
+            h1 { class: style::H1, "Not found" }
+            p { class: style::MUTED, "There is no user by that name." }
+        }),
+    )
+        .into_response()
+}
+
+/// `owner`'s repositories under a "Repositories" heading, one card each.
+/// `own` is whether the viewer is `owner`: then a "New" button sits next to
+/// the heading, and an empty list is a card pointing at the "new repository"
+/// form.
+pub(super) fn repo_list<'a>(owner: &'a str, repos: &'a [Repo], own: bool) -> impl Render + 'a {
     html! {
         section {
             class: "flex flex-col gap-3",
             aria_labelledby: "repos-heading",
             div {
                 class: "flex items-center justify-between gap-4",
-                h2 { id: "repos-heading", class: style::H2, "Your repositories" }
-                if !repos.is_empty() {
-                    a { class: style::BUTTON, href: NEW_REPO_PAGE, "New" }
+                h2 {
+                    id: "repos-heading",
+                    class: style::H2,
+                    "Repositories "
+                    span { class: style::COUNT, {repos.len()} }
+                }
+                if own && !repos.is_empty() {
+                    a { class: style::BUTTON_SMALL, href: NEW_REPO_PAGE, "New" }
                 }
             }
             if repos.is_empty() {
                 div {
                     class: style::EMPTY_CARD,
-                    p { "You don't have any repositories yet." }
-                    a { class: style::BUTTON, href: NEW_REPO_PAGE, "Create a repository" }
+                    if own {
+                        p { "You don't have any repositories yet." }
+                        a { class: style::BUTTON, href: NEW_REPO_PAGE, "Create a repository" }
+                    } else {
+                        p { {owner} " has no public repositories yet." }
+                    }
                 }
             } else {
                 ul {
@@ -319,7 +395,7 @@ mod tests {
             repo(1, "site", "My <site>", Visibility::Public),
             repo(2, "notes", "", Visibility::Private),
         ];
-        let html = repo_list("ada", &repos).render();
+        let html = repo_list("ada", &repos, true).render();
         assert_eq!(html.matches(style::REPO_CARD).count(), 2);
         assert!(html.contains("href=\"/ada/site\""));
         assert!(html.contains("href=\"/ada/notes\""));
@@ -332,9 +408,59 @@ mod tests {
 
     #[test]
     fn no_repositories_shows_an_empty_card() {
-        let html = repo_list("ada", &[]).render();
+        let html = repo_list("ada", &[], true).render();
         assert!(html.contains("any repositories yet"));
         assert!(html.contains(&format!("href=\"{NEW_REPO_PAGE}\"")));
         assert!(!html.contains(style::REPO_CARD));
+    }
+
+    #[test]
+    fn someone_elses_empty_list_offers_no_new_button() {
+        let html = repo_list("bob", &[], false).render();
+        assert!(html.contains("bob has no public repositories yet."));
+        assert!(!html.contains(NEW_REPO_PAGE));
+    }
+
+    async fn get_page(app: &Router, uri: &str, cookie: &str) -> (StatusCode, String) {
+        use axum::{body::{Body, to_bytes}, http::{Request, header}};
+        use tower::ServiceExt;
+
+        let request = Request::get(uri)
+            .header(header::COOKIE, cookie)
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, String::from_utf8(body.to_vec()).unwrap())
+    }
+
+    #[tokio::test]
+    async fn profile_shows_private_repositories_only_to_their_owner() {
+        use crate::test_util::{TempDir, session_cookie, test_db, test_user};
+
+        let db = test_db().await;
+        let root = TempDir::new();
+        let ada = test_user(&db, "ada").await;
+        let bob = test_user(&db, "bob").await;
+        for (name, visibility) in [("site", Visibility::Public), ("diary", Visibility::Private)] {
+            let req = CreateRepoRequest { name: name.into(), visibility, ..Default::default() };
+            repos::create_repo(&db, root.path(), &ada, req).await.unwrap();
+        }
+        let app = router().with_state(AppState { db: db.clone(), repos_root: root.path().into() });
+
+        let (status, html) = get_page(&app, "/ada", &session_cookie(&db, &ada).await).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(html.contains("href=\"/ada/site\""));
+        assert!(html.contains("href=\"/ada/diary\""));
+
+        let bob_cookie = session_cookie(&db, &bob).await;
+        let (status, html) = get_page(&app, "/ada", &bob_cookie).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(html.contains("href=\"/ada/site\""));
+        assert!(!html.contains("diary"));
+
+        let (status, _) = get_page(&app, "/nobody", &bob_cookie).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
     }
 }

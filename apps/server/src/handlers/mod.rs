@@ -1,10 +1,10 @@
 use axum::{
     Router,
-    extract::State,
     http::{StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
 };
+use rip_api::user_page;
 use rip_templating::html;
 
 mod auth;
@@ -14,8 +14,6 @@ mod style;
 
 pub use auth::CurrentUser;
 use layout::page;
-
-use crate::{AppState, repos};
 
 pub fn router() -> Router<crate::AppState> {
     Router::new()
@@ -35,21 +33,9 @@ pub fn router() -> Router<crate::AppState> {
         .merge(repo::router())
 }
 
-/// The landing page: for a signed-in user, their repositories as cards
-/// (see [`repo::repo_list`]); otherwise links to sign in or register.
-async fn home(State(state): State<AppState>, user: Option<CurrentUser>) -> Response {
+async fn home(user: Option<CurrentUser>) -> Response {
     let user = user.map(|CurrentUser(user)| user);
     let user = user.as_ref();
-    let repos = match user {
-        Some(user) => match repos::repos_owned_by(&state.db, user.id).await {
-            Ok(repos) => repos,
-            Err(err) => {
-                tracing::error!("listing repositories of {}: {err}", user.username);
-                return (StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong").into_response();
-            }
-        },
-        None => Vec::new(),
-    };
     page(user, html! {
         h1 { class: style::H1, "rip_git" }
         if let Some(user) = user {
@@ -57,9 +43,10 @@ async fn home(State(state): State<AppState>, user: Option<CurrentUser>) -> Respo
                 class: style::MUTED,
                 "Welcome back, "
                 strong { class: "text-ink", {user.username.as_str()} }
+                ". Your repositories are on "
+                a { class: style::LINK, href: {user_page(&user.username)}, "your profile" }
                 "."
             }
-            {repo::repo_list(&user.username, &repos)}
         } else {
             p {
                 class: style::MUTED,
