@@ -7,7 +7,9 @@ use axum::{
 use rip_templating::html;
 
 mod auth;
+mod browse;
 mod layout;
+mod markdown;
 mod repo;
 mod style;
 
@@ -30,6 +32,7 @@ pub fn router() -> Router<crate::AppState> {
         )
         .merge(auth::router())
         .merge(repo::router())
+        .merge(browse::router())
 }
 
 async fn home(user: Option<CurrentUser>) -> Response {

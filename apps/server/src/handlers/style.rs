@@ -90,3 +90,84 @@ pub const DROPDOWN_HEADER: &str = "border-b border-line px-4 py-2 text-sm text-i
 pub const DROPDOWN_ITEM: &str = "block w-full px-4 py-2 text-left text-sm text-ink \
     hover:bg-brand-50 hover:text-accent dark:hover:bg-surface-muted \
     focus:outline-none focus-visible:bg-brand-50 dark:focus-visible:bg-surface-muted";
+
+// ---------------------------------------------------------------------------
+// Code browser (`browse.rs`)
+// ---------------------------------------------------------------------------
+
+/// `<main>` for pages that show code: as wide as the navigation bar.
+pub const MAIN_WIDE: &str = "mx-auto flex max-w-5xl flex-col gap-5 px-4 py-8";
+
+/// "owner / name" at the top of every repository page.
+pub const REPO_TITLE: &str = "flex flex-wrap items-center gap-2 text-xl text-ink";
+
+/// A small rounded label, such as "Private" next to the repository name.
+pub const BADGE: &str = "rounded-full border border-line px-2 py-0.5 text-xs font-medium text-ink-muted";
+
+/// The "Code" / "Commits" tabs under the repository title.
+pub const TABS: &str = "-mb-px flex gap-1 border-b border-line text-sm";
+
+pub const TAB: &str = "border-b-2 border-transparent px-3 py-2 font-medium text-ink-muted \
+    hover:border-line hover:text-ink";
+
+pub const TAB_ACTIVE: &str = "border-b-2 border-accent px-3 py-2 font-medium text-ink";
+
+/// The row above a file list or file: branch picker, breadcrumbs, buttons.
+pub const TOOLBAR: &str = "flex flex-wrap items-center gap-3";
+
+/// A secondary, outlined button; also fits an `<a>`.
+pub const BUTTON_SECONDARY: &str = "inline-flex items-center gap-1 rounded-control border border-line \
+    bg-surface px-3 py-1.5 text-sm font-medium text-ink shadow-card \
+    hover:border-accent hover:text-accent \
+    focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/40";
+
+/// The branch and tag picker's panel, aligned to its left edge.
+pub const REF_MENU: &str = "absolute left-0 z-10 mt-2 max-h-80 w-72 overflow-y-auto rounded-card \
+    border border-line bg-surface py-1 shadow-card";
+
+/// The current branch or tag in the picker.
+pub const DROPDOWN_ITEM_ACTIVE: &str = "block w-full truncate bg-brand-50 px-4 py-2 text-left text-sm \
+    font-medium text-accent dark:bg-surface-muted";
+
+/// `a / b / c.rs` above a file list or file.
+pub const BREADCRUMBS: &str = "flex min-w-0 flex-wrap items-center gap-1 font-mono text-sm";
+
+/// A bordered card around a file list, a file or a README.
+pub const PANEL: &str = "overflow-hidden rounded-card border border-line bg-surface shadow-card";
+
+/// The header strip of a [`PANEL`] (latest commit, file name and size).
+pub const PANEL_HEADER: &str = "flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-line \
+    bg-surface-muted px-4 py-2.5 text-sm text-ink-muted";
+
+/// One row of a file list or commit list.
+pub const LIST_ROW: &str = "flex items-center gap-3 border-b border-line px-4 py-2 text-sm \
+    last:border-b-0 hover:bg-surface-muted";
+
+/// The file or directory icon at the start of a [`LIST_ROW`].
+pub const ENTRY_ICON: &str = "w-4 shrink-0 text-center text-ink-muted";
+
+/// A file or directory name in a [`LIST_ROW`].
+pub const ENTRY_LINK: &str = "min-w-0 flex-1 truncate text-ink hover:text-accent hover:underline";
+
+/// Size or date at the end of a [`LIST_ROW`].
+pub const ENTRY_META: &str = "shrink-0 text-xs text-ink-muted tabular-nums";
+
+/// An abbreviated commit hash.
+pub const HASH: &str = "font-mono text-xs text-ink-muted hover:text-accent";
+
+/// A muted paragraph inside a [`PANEL`] (empty repository, binary file).
+pub const PANEL_NOTE: &str = "px-4 py-8 text-center text-sm text-ink-muted";
+
+/// "Commits on Dec 21, 2026" above a group of commits.
+pub const LOG_DAY: &str = "text-sm font-medium text-ink-muted";
+
+/// Previous / next page links under the commit log.
+pub const PAGER: &str = "flex justify-center gap-3";
+
+/// The message body on a commit page.
+pub const COMMIT_BODY: &str = "whitespace-pre-wrap break-words px-4 py-4 font-mono text-sm text-ink";
+
+/// Label / value rows on a commit page.
+pub const META_GRID: &str = "grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1.5 px-4 py-4 text-sm";
+
+pub const META_LABEL: &str = "text-ink-muted";

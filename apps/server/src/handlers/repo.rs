@@ -1,4 +1,4 @@
-//! Creating a repository from the browser, and the repository page it leads to.
+//! Creating a repository from the browser. The repository page it leads to is in `browse.rs`.
 //!
 //! `GET /new` shows the form, `POST /new` takes it as a urlencoded
 //! [`CreateRepoRequest`] and hands it to [`crate::repos::create_repo`], the same
@@ -8,14 +8,14 @@
 
 use axum::{
     Form, Router,
-    extract::{Path, State},
+    extract::State,
     http::{HeaderMap, HeaderValue, StatusCode},
     response::{Html, IntoResponse, Redirect, Response},
     routing::get,
 };
 use rip_api::{
     CreateRepoError, CreateRepoRequest, NEW_REPO_PAGE, REPO_DESCRIPTION_MAX, REPO_NAME_MAX,
-    REPO_PAGE_ROUTE, Visibility, repo_page,
+    Visibility, repo_page,
 };
 use rip_templating::{Render, html};
 
@@ -29,7 +29,6 @@ use crate::{
 pub fn router() -> Router<AppState> {
     Router::new()
         .route(NEW_REPO_PAGE, get(new_repo_page).post(new_repo))
-        .route(REPO_PAGE_ROUTE, get(repo_page_view))
 }
 
 // ---------------------------------------------------------------------------
@@ -176,27 +175,6 @@ fn field_error(id: &'static str, error: Option<CreateRepoError>) -> impl Render 
             p { id: id, role: "alert", class: style::ERROR, {error.to_string()} }
         }
     }
-}
-
-// ---------------------------------------------------------------------------
-// Repository page
-// ---------------------------------------------------------------------------
-
-/// Placeholder until repositories can be browsed: shows whose repository this is.
-async fn repo_page_view(
-    CurrentUser(user): CurrentUser,
-    Path((owner, repo)): Path<(String, String)>,
-) -> Response {
-    page(Some(&user), html! {
-        h1 {
-            class: style::H1,
-            {owner.as_str()}
-            " / "
-            strong { {repo.as_str()} }
-        }
-        p { class: style::MUTED, "This repository is empty." }
-    })
-    .into_response()
 }
 
 // ---------------------------------------------------------------------------

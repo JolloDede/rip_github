@@ -1,0 +1,1468 @@
+//! The code browser: a repository's files, READMEs and history, read with
+//! [`rip_browse`].
+//!
+//! | Route                                  | Page                                  |
+//! |----------------------------------------|---------------------------------------|
+//! | `/{owner}/{repo}`                      | root of the default branch + README   |
+//! | `/{owner}/{repo}/tree/{ref}/{path}`    | a directory                           |
+//! | `/{owner}/{repo}/blob/{ref}/{path}`    | a file                                |
+//! | `/{owner}/{repo}/raw/{ref}/{path}`     | a file's bytes                        |
+//! | `/{owner}/{repo}/commits[/{ref}/{path}]` | the commit log, `?page=N`           |
+//! | `/{owner}/{repo}/commit/{hash}`        | one commit                            |
+//!
+//! Rules every route follows:
+//!
+//! * The repository is looked up in the database first. A repository that
+//!   does not exist, and a private one the visitor does not own, are both a
+//!   `404`, so the answer does not tell anyone a private repository exists.
+//! * Text from the URL is never handed to `rev-parse`. `{ref}` is matched
+//!   against the repository's real branch and tag names (the longest one that
+//!   fits wins, so `feature/login/src/lib.rs` finds branch `feature/login`),
+//!   or must be a full 40-character commit hash; `{hash}` on the commit page
+//!   must be 7 to 40 hex digits. The crate is then asked about the resolved
+//!   commit hash only.
+//! * The log has a fixed page size and a highest page number.
+//!
+//! The git reads are blocking, so each page is built on the blocking pool.
+
+use axum::{
+    Router,
+    extract::{Path, Query, State},
+    http::{HeaderValue, StatusCode, header},
+    response::{IntoResponse, Redirect, Response},
+    routing::get,
+};
+use rip_api::{REPO_PAGE_ROUTE, repo_page};
+use rip_browse::{
+    Branch, CommitSummary, EntryKind, Error as BrowseError, File, FileContent, Repo, Tag,
+    TreeEntry,
+};
+use rip_templating::{Raw, Render, html};
+use serde::Deserialize;
+
+use super::{
+    CurrentUser,
+    layout::wide_page,
+    markdown::{self, LinkBase},
+    style,
+};
+use crate::{
+    AppState,
+    db::{self, models::User, repos::OwnedRepo},
+};
+
+/// Commits on one page of the log.
+pub const LOG_PAGE_SIZE: usize = 30;
+
+/// The highest log page, so a request cannot make the server walk an
+/// unbounded part of the history just to skip it.
+pub const LOG_MAX_PAGE: usize = 100;
+
+/// Files larger than this are not served by the raw route.
+pub const RAW_MAX_SIZE: u64 = 20 * 1024 * 1024;
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route(REPO_PAGE_ROUTE, get(overview))
+        .route("/{owner}/{repo}/tree/{*rest}", get(tree))
+        .route("/{owner}/{repo}/blob/{*rest}", get(blob))
+        .route("/{owner}/{repo}/raw/{*rest}", get(raw))
+        .route("/{owner}/{repo}/commits", get(commits_default))
+        .route("/{owner}/{repo}/commits/{*rest}", get(commits))
+        .route("/{owner}/{repo}/commit/{id}", get(commit))
+}
+
+// ---------------------------------------------------------------------------
+// Handlers
+// ---------------------------------------------------------------------------
+
+async fn overview(
+    State(state): State<AppState>,
+    user: Option<CurrentUser>,
+    Path((owner, name)): Path<(String, String)>,
+) -> Response {
+    browse(state, user, owner, name, |cx| {
+        let Some(at) = cx.default_at()? else {
+            return Ok(cx.page(Tab::Code, empty_repo_markup()));
+        };
+        tree_page(cx, &at, "")
+    })
+    .await
+}
+
+async fn tree(
+    State(state): State<AppState>,
+    user: Option<CurrentUser>,
+    Path((owner, name, rest)): Path<(String, String, String)>,
+) -> Response {
+    browse(state, user, owner, name, move |cx| {
+        let (at, path) = cx.resolve(&rest)?;
+        tree_page(cx, &at, path)
+    })
+    .await
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct BlobQuery {
+    /// `?plain=1` shows a Markdown file's source instead of rendering it.
+    plain: Option<String>,
+}
+
+async fn blob(
+    State(state): State<AppState>,
+    user: Option<CurrentUser>,
+    Path((owner, name, rest)): Path<(String, String, String)>,
+    Query(query): Query<BlobQuery>,
+) -> Response {
+    let plain = query.plain.is_some_and(|v| v != "0");
+    browse(state, user, owner, name, move |cx| {
+        let (at, path) = cx.resolve(&rest)?;
+        blob_page(cx, &at, path, plain)
+    })
+    .await
+}
+
+async fn raw(
+    State(state): State<AppState>,
+    user: Option<CurrentUser>,
+    Path((owner, name, rest)): Path<(String, String, String)>,
+) -> Response {
+    browse(state, user, owner, name, move |cx| {
+        let (at, path) = cx.resolve(&rest)?;
+        raw_file(cx, &at, path)
+    })
+    .await
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct LogQuery {
+    page: Option<usize>,
+}
+
+async fn commits_default(
+    State(state): State<AppState>,
+    user: Option<CurrentUser>,
+    Path((owner, name)): Path<(String, String)>,
+    Query(query): Query<LogQuery>,
+) -> Response {
+    browse(state, user, owner, name, move |cx| {
+        let Some(at) = cx.default_at()? else {
+            return Ok(cx.page(Tab::Commits, empty_repo_markup()));
+        };
+        commits_page(cx, &at, "", query.page)
+    })
+    .await
+}
+
+async fn commits(
+    State(state): State<AppState>,
+    user: Option<CurrentUser>,
+    Path((owner, name, rest)): Path<(String, String, String)>,
+    Query(query): Query<LogQuery>,
+) -> Response {
+    browse(state, user, owner, name, move |cx| {
+        let (at, path) = cx.resolve(&rest)?;
+        commits_page(cx, &at, path, query.page)
+    })
+    .await
+}
+
+async fn commit(
+    State(state): State<AppState>,
+    user: Option<CurrentUser>,
+    Path((owner, name, id)): Path<(String, String, String)>,
+) -> Response {
+    browse(state, user, owner, name, move |cx| commit_page(cx, &id)).await
+}
+
+// ---------------------------------------------------------------------------
+// Repository lookup and access
+// ---------------------------------------------------------------------------
+
+/// Why a page could not be shown.
+#[derive(Debug)]
+enum PageError {
+    /// No such repository (or not visible to this visitor), ref, path or commit.
+    NotFound,
+    /// The URL names the wrong kind of page, such as `tree` for a file.
+    Redirect(String),
+    Internal(String),
+}
+
+impl From<BrowseError> for PageError {
+    fn from(err: BrowseError) -> Self {
+        if err.is_not_found() {
+            PageError::NotFound
+        } else {
+            PageError::Internal(err.to_string())
+        }
+    }
+}
+
+/// Everything a page knows about the repository it shows.
+struct Cx {
+    user: Option<User>,
+    owner: String,
+    name: String,
+    description: String,
+    private: bool,
+    repo: Repo,
+}
+
+/// Looks the repository up, checks the visitor may see it, opens it, and
+/// runs `build` on the blocking pool.
+async fn browse<F>(
+    state: AppState,
+    user: Option<CurrentUser>,
+    owner: String,
+    name: String,
+    build: F,
+) -> Response
+where
+    F: FnOnce(&Cx) -> Result<Response, PageError> + Send + 'static,
+{
+    let user = user.map(|CurrentUser(user)| user);
+    let found = match db::repos::repo_by_owner_and_name(&state.db, &owner, &name).await {
+        Ok(found) => found,
+        Err(err) => return internal_error(user.as_ref(), err),
+    };
+    let Some(found) = found.filter(|found| found.visible_to(user.as_ref())) else {
+        return not_found(user.as_ref());
+    };
+
+    let viewer = user.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let cx = open(found, viewer)?;
+        build(&cx)
+    })
+    .await;
+
+    match result {
+        Ok(Ok(response)) => response,
+        Ok(Err(PageError::NotFound)) => not_found(user.as_ref()),
+        Ok(Err(PageError::Redirect(to))) => Redirect::to(&to).into_response(),
+        Ok(Err(PageError::Internal(err))) => internal_error(user.as_ref(), err),
+        Err(err) => internal_error(user.as_ref(), err),
+    }
+}
+
+fn open(found: OwnedRepo, user: Option<User>) -> Result<Cx, PageError> {
+    let OwnedRepo { repo, owner_username } = found;
+    let path = std::path::Path::new(&repo.path);
+    if !path.is_dir() {
+        tracing::warn!("{owner_username}/{}: {} is missing on disk", repo.name, repo.path);
+        return Err(PageError::NotFound);
+    }
+    Ok(Cx {
+        user,
+        owner: owner_username,
+        private: repo.visibility == rip_api::Visibility::Private,
+        description: repo.description,
+        name: repo.name,
+        repo: Repo::open(path)?,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Refs
+// ---------------------------------------------------------------------------
+
+/// The revision a page shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct At {
+    /// What goes in URLs and the ref picker: a branch or tag name, or a full hash.
+    rev: String,
+    /// Full hash of the commit it leads to; the only revision handed to the crate.
+    commit: String,
+    /// Whether `rev` is a commit hash rather than a branch or tag.
+    detached: bool,
+}
+
+impl At {
+    /// The ref picker's label: the branch or tag, or a short hash.
+    fn label(&self) -> &str {
+        if self.detached { &self.rev[..7] } else { &self.rev }
+    }
+}
+
+struct Refs {
+    branches: Vec<Branch>,
+    tags: Vec<Tag>,
+}
+
+impl Cx {
+    fn refs(&self) -> Result<Refs, PageError> {
+        Ok(Refs { branches: self.repo.branches()?, tags: self.repo.tags()? })
+    }
+
+    /// The default branch, or `None` for an empty repository.
+    fn default_at(&self) -> Result<Option<At>, PageError> {
+        let Some(rev) = self.repo.default_rev()? else {
+            return Ok(None);
+        };
+        let commit = self.repo.commit_id(&rev)?;
+        let detached = rev == "HEAD";
+        let rev = if detached { commit.clone() } else { rev };
+        Ok(Some(At { rev, commit, detached }))
+    }
+
+    /// Splits `{ref}/{path}` from a URL; see the module docs.
+    fn resolve<'r>(&self, rest: &'r str) -> Result<(At, &'r str), PageError> {
+        let rest = rest.trim_start_matches('/');
+        let refs = self.refs()?;
+        let (at, path) = split_ref(&refs, rest).ok_or(PageError::NotFound)?;
+        let at = match at {
+            Some(at) => at,
+            None => {
+                // A full hash: the crate checks it names a commit.
+                let rev = rest[..40].to_owned();
+                let commit = self.repo.commit_id(&rev)?;
+                At { rev, commit, detached: true }
+            }
+        };
+        Ok((at, path))
+    }
+
+    fn base(&self) -> String {
+        repo_page(&self.owner, &self.name)
+    }
+
+    fn url(&self, kind: &str, rev: &str, path: &str) -> String {
+        let mut url = format!("{}/{kind}/{}", self.base(), encode(rev));
+        if !path.is_empty() {
+            url.push('/');
+            url.push_str(&encode(path));
+        }
+        url
+    }
+
+    fn page(&self, tab: Tab, body: impl Render) -> Response {
+        wide_page(self.user.as_ref(), html! {
+            {repo_header(self, tab)}
+            {body}
+        })
+        .into_response()
+    }
+}
+
+/// The branch or tag `rest` starts with, and the path after it. Branches win
+/// over tags of the same name, longer names over shorter ones. `Some((None, path))`
+/// when `rest` starts with a 40-digit hex hash instead; `None` when it fits nothing.
+fn split_ref<'r>(refs: &Refs, rest: &'r str) -> Option<(Option<At>, &'r str)> {
+    let names = refs
+        .branches
+        .iter()
+        .map(|b| (&b.name, &b.commit.id))
+        .chain(refs.tags.iter().map(|t| (&t.name, &t.commit.id)));
+    let mut best: Option<(&String, &String)> = None;
+    for (name, commit) in names {
+        let fits = match rest.strip_prefix(name.as_str()) {
+            Some(after) => after.is_empty() || after.starts_with('/'),
+            None => false,
+        };
+        if fits && best.is_none_or(|(best, _)| name.len() > best.len()) {
+            best = Some((name, commit));
+        }
+    }
+    if let Some((name, commit)) = best {
+        let at = At { rev: name.clone(), commit: commit.clone(), detached: false };
+        return Some((Some(at), rest[name.len()..].trim_start_matches('/')));
+    }
+
+    let hash = rest.get(..40)?;
+    let after = &rest[40..];
+    (is_hex(hash) && (after.is_empty() || after.starts_with('/')))
+        .then(|| (None, after.trim_start_matches('/')))
+}
+
+fn is_hex(text: &str) -> bool {
+    text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+// ---------------------------------------------------------------------------
+// Pages
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Code,
+    Commits,
+}
+
+fn tree_page(cx: &Cx, at: &At, path: &str) -> Result<Response, PageError> {
+    let entries = match cx.repo.tree(&at.commit, path) {
+        Ok(entries) => entries,
+        Err(BrowseError::WrongKind { .. }) => {
+            return Err(PageError::Redirect(cx.url("blob", &at.rev, path)));
+        }
+        Err(err) => return Err(err.into()),
+    };
+    let refs = cx.refs()?;
+    let latest = cx.repo.log(&at.commit, path, 0, 1)?.commits.into_iter().next();
+    let readme = cx.repo.readme(&at.commit, path)?;
+    let readme_html = readme
+        .as_ref()
+        .filter(|readme| readme.is_markdown)
+        .and_then(|readme| Some(render_markdown(cx, at, &readme.file, readme.file.text()?)));
+    let parent = parent_dir(path);
+
+    Ok(cx.page(Tab::Code, html! {
+        div {
+            class: style::TOOLBAR,
+            {ref_picker(cx, &refs, at, "tree", path)}
+            {breadcrumbs(cx, at, path)}
+            div {
+                class: "ml-auto",
+                a {
+                    class: style::BUTTON_SECONDARY,
+                    href: {cx.url("commits", &at.rev, path)},
+                    span { aria_hidden: "true", {Raw(ICON_HISTORY)} }
+                    "History"
+                }
+            }
+        }
+        section {
+            class: style::PANEL,
+            if let Some(commit) = &latest {
+                {latest_commit(cx, commit)}
+            }
+            if let Some(parent) = parent {
+                div {
+                    class: style::LIST_ROW,
+                    span { class: style::ENTRY_ICON, aria_hidden: "true", {Raw(ICON_DIR)} }
+                    a {
+                        class: style::ENTRY_LINK,
+                        href: {tree_link(cx, at, parent)},
+                        aria_label: "Parent directory",
+                        ".."
+                    }
+                }
+            }
+            for entry in &entries {
+                {entry_row(cx, at, entry)}
+            }
+            if entries.is_empty() {
+                p { class: style::PANEL_NOTE, "This directory is empty." }
+            }
+        }
+        if let Some(readme) = &readme {
+            section {
+                class: style::PANEL,
+                id: "readme",
+                div {
+                    class: style::PANEL_HEADER,
+                    span { aria_hidden: "true", {Raw(ICON_BOOK)} }
+                    a {
+                        class: "font-medium text-ink hover:text-accent",
+                        href: {cx.url("blob", &at.rev, &readme.file.path)},
+                        {readme.file.name.as_str()}
+                    }
+                }
+                match (&readme_html, readme.file.text()) {
+                    (Some(html), _) => div {
+                        class: "markdown",
+                        {Raw(html.as_str())}
+                    },
+                    (None, Some(text)) => {code_view(text)},
+                    _ => p { class: style::PANEL_NOTE, "The README is not a text file." },
+                }
+            }
+        }
+    }))
+}
+
+fn blob_page(cx: &Cx, at: &At, path: &str, plain: bool) -> Result<Response, PageError> {
+    let file = match cx.repo.file(&at.commit, path) {
+        Ok(file) => file,
+        Err(BrowseError::WrongKind { .. }) => {
+            return Err(PageError::Redirect(tree_link(cx, at, path)));
+        }
+        Err(err) => return Err(err.into()),
+    };
+    let refs = cx.refs()?;
+    let latest = cx.repo.log(&at.commit, &file.path, 0, 1)?.commits.into_iter().next();
+    let is_markdown = is_markdown(&file.name);
+    let rendered = match file.text() {
+        Some(text) if is_markdown && !plain => Some(render_markdown(cx, at, &file, text)),
+        _ => None,
+    };
+    let lines = file.text().map(line_count);
+    let blob_url = cx.url("blob", &at.rev, &file.path);
+
+    Ok(cx.page(Tab::Code, html! {
+        div {
+            class: style::TOOLBAR,
+            {ref_picker(cx, &refs, at, "blob", &file.path)}
+            {breadcrumbs(cx, at, &file.path)}
+            div {
+                class: "ml-auto flex gap-2",
+                a {
+                    class: style::BUTTON_SECONDARY,
+                    href: {cx.url("raw", &at.rev, &file.path)},
+                    "Raw"
+                }
+                a {
+                    class: style::BUTTON_SECONDARY,
+                    href: {cx.url("commits", &at.rev, &file.path)},
+                    span { aria_hidden: "true", {Raw(ICON_HISTORY)} }
+                    "History"
+                }
+            }
+        }
+        section {
+            class: style::PANEL,
+            if let Some(commit) = &latest {
+                {latest_commit(cx, commit)}
+            }
+            div {
+                class: style::PANEL_HEADER,
+                if let Some(lines) = lines {
+                    span { {lines} if lines == 1 { " line" } else { " lines" } }
+                    span { aria_hidden: "true", "·" }
+                }
+                span { {human_size(file.size)} }
+                if file.kind == EntryKind::Executable {
+                    span { class: style::BADGE, "executable" }
+                }
+                if file.kind == EntryKind::Symlink {
+                    span { class: style::BADGE, "symlink" }
+                }
+                if is_markdown && file.text().is_some() {
+                    div {
+                        class: "ml-auto flex gap-3",
+                        a {
+                            class: {if plain { style::LINK } else { "font-medium text-ink" }},
+                            href: {blob_url.as_str()},
+                            aria_current: {if plain { "false" } else { "page" }},
+                            "Preview"
+                        }
+                        a {
+                            class: {if plain { "font-medium text-ink" } else { style::LINK }},
+                            href: {format!("{blob_url}?plain=1")},
+                            aria_current: {if plain { "page" } else { "false" }},
+                            "Code"
+                        }
+                    }
+                }
+            }
+            match (&rendered, &file.content) {
+                (Some(html), _) => div { class: "markdown", {Raw(html.as_str())} },
+                (None, FileContent::Text(text)) => {code_view(text)},
+                (None, FileContent::Binary) => p {
+                    class: style::PANEL_NOTE,
+                    "Binary file, not shown. "
+                    a { class: style::LINK, href: {cx.url("raw", &at.rev, &file.path)}, "View raw" }
+                },
+                (None, FileContent::TooLarge) => p {
+                    class: style::PANEL_NOTE,
+                    "This file is too large to show. "
+                    a { class: style::LINK, href: {cx.url("raw", &at.rev, &file.path)}, "View raw" }
+                },
+            }
+        }
+    }))
+}
+
+fn raw_file(cx: &Cx, at: &At, path: &str) -> Result<Response, PageError> {
+    let file = match cx.repo.file(&at.commit, path) {
+        Ok(file) => file,
+        Err(BrowseError::WrongKind { .. }) => {
+            return Err(PageError::Redirect(tree_link(cx, at, path)));
+        }
+        Err(err) => return Err(err.into()),
+    };
+    if file.size > RAW_MAX_SIZE {
+        return Ok((StatusCode::PAYLOAD_TOO_LARGE, "File too large to serve").into_response());
+    }
+    let bytes = match file.content {
+        FileContent::Text(text) => text.into_bytes(),
+        FileContent::Binary | FileContent::TooLarge => cx.repo.raw(&at.commit, &file.path)?,
+    };
+    let content_type = raw_content_type(&file.name, &bytes);
+    let mut response = (StatusCode::OK, bytes).into_response();
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    // Repository content runs on this site's origin: never let a browser
+    // treat it as a page with scripts.
+    headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'; sandbox"),
+    );
+    Ok(response)
+}
+
+fn commits_page(cx: &Cx, at: &At, path: &str, page: Option<usize>) -> Result<Response, PageError> {
+    let page = page.unwrap_or(1);
+    if !(1..=LOG_MAX_PAGE).contains(&page) {
+        return Err(PageError::NotFound);
+    }
+    let refs = cx.refs()?;
+    let log = cx.repo.log(&at.commit, path, (page - 1) * LOG_PAGE_SIZE, LOG_PAGE_SIZE)?;
+    if log.commits.is_empty() && page > 1 {
+        return Err(PageError::NotFound);
+    }
+    let no_commits = log.commits.is_empty();
+    let days = group_by_day(&log.commits);
+    let here = cx.url("commits", &at.rev, path);
+    let newer = (page > 1).then(|| {
+        if page == 2 { here.clone() } else { format!("{here}?page={}", page - 1) }
+    });
+    let older = (log.has_more && page < LOG_MAX_PAGE).then(|| format!("{here}?page={}", page + 1));
+
+    Ok(cx.page(Tab::Commits, html! {
+        div {
+            class: style::TOOLBAR,
+            {ref_picker(cx, &refs, at, "commits", path)}
+            if !path.is_empty() {
+                span { class: style::MUTED, "History for" }
+                {breadcrumbs(cx, at, path)}
+            }
+        }
+        if no_commits {
+            section {
+                class: style::PANEL,
+                p { class: style::PANEL_NOTE, "No commits changed this path." }
+            }
+        }
+        for (day, commits) in &days {
+            div {
+                class: "flex flex-col gap-2",
+                h2 { class: style::LOG_DAY, "Commits on " {day.as_str()} }
+                section {
+                    class: style::PANEL,
+                    for commit in commits.iter() {
+                        {log_row(cx, commit, path)}
+                    }
+                }
+            }
+        }
+        if newer.is_some() || older.is_some() {
+            nav {
+                class: style::PAGER,
+                aria_label: "Pages",
+                if let Some(newer) = &newer {
+                    a { class: style::BUTTON_SECONDARY, href: {newer.as_str()}, rel: "prev", "Newer" }
+                }
+                if let Some(older) = &older {
+                    a { class: style::BUTTON_SECONDARY, href: {older.as_str()}, rel: "next", "Older" }
+                }
+            }
+        }
+    }))
+}
+
+fn commit_page(cx: &Cx, id: &str) -> Result<Response, PageError> {
+    if !(7..=40).contains(&id.len()) || !is_hex(id) {
+        return Err(PageError::NotFound);
+    }
+    let commit = cx.repo.commit(id)?;
+    if commit.id != id {
+        // An abbreviated hash: show the page under its full one.
+        return Err(PageError::Redirect(format!("{}/commit/{}", cx.base(), commit.id)));
+    }
+    let same_committer =
+        commit.committer.name == commit.author.name && commit.committer.email == commit.author.email;
+
+    Ok(cx.page(Tab::Commits, html! {
+        section {
+            class: style::PANEL,
+            div {
+                class: "flex flex-wrap items-start justify-between gap-3 border-b border-line px-4 py-4",
+                h1 { class: "text-lg font-semibold text-ink break-words", {commit.summary.as_str()} }
+                a {
+                    class: style::BUTTON_SECONDARY,
+                    href: {cx.url("tree", &commit.id, "")},
+                    "Browse files"
+                }
+            }
+            if !commit.body.is_empty() {
+                div { class: "border-b border-line", p { class: style::COMMIT_BODY, {commit.body.as_str()} } }
+            }
+            dl {
+                class: style::META_GRID,
+                dt { class: style::META_LABEL, "Author" }
+                dd {
+                    strong { class: "font-medium", {commit.author.name.as_str()} }
+                    " "
+                    span { class: "text-ink-muted", "<" {commit.author.email.as_str()} ">" }
+                    " · "
+                    time {
+                        datetime: {commit.author.time.to_rfc3339()},
+                        title: {full_date(&commit.author.time)},
+                        {short_date(&commit.author.time)}
+                    }
+                }
+                if !same_committer {
+                    dt { class: style::META_LABEL, "Committer" }
+                    dd {
+                        strong { class: "font-medium", {commit.committer.name.as_str()} }
+                        " "
+                        span { class: "text-ink-muted", "<" {commit.committer.email.as_str()} ">" }
+                        " · "
+                        time {
+                            datetime: {commit.committer.time.to_rfc3339()},
+                            title: {full_date(&commit.committer.time)},
+                            {short_date(&commit.committer.time)}
+                        }
+                    }
+                }
+                dt { class: style::META_LABEL, "Commit" }
+                dd { code { class: "font-mono text-xs break-all", {commit.id.as_str()} } }
+                dt {
+                    class: style::META_LABEL,
+                    if commit.parents.len() == 1 { "Parent" } else { "Parents" }
+                }
+                dd {
+                    class: "flex flex-wrap gap-2",
+                    if commit.parents.is_empty() {
+                        span { class: "text-ink-muted", "None, this is the first commit." }
+                    }
+                    for parent in &commit.parents {
+                        a {
+                            class: "font-mono text-xs text-accent hover:underline",
+                            href: {format!("{}/commit/{parent}", cx.base())},
+                            {&parent[..7]}
+                        }
+                    }
+                }
+            }
+        }
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// Components
+// ---------------------------------------------------------------------------
+
+fn repo_header(cx: &Cx, tab: Tab) -> impl Render + '_ {
+    let base = cx.base();
+    let commits = format!("{base}/commits");
+    html! {
+        div {
+            class: "flex flex-col gap-3",
+            h1 {
+                class: style::REPO_TITLE,
+                span { class: "text-ink-muted", {cx.owner.as_str()} }
+                span { class: "text-ink-muted", aria_hidden: "true", "/" }
+                a { class: "font-bold text-ink hover:text-accent", href: {base.as_str()}, {cx.name.as_str()} }
+                span { class: style::BADGE, if cx.private { "Private" } else { "Public" } }
+            }
+            if !cx.description.is_empty() {
+                p { class: style::MUTED, {cx.description.as_str()} }
+            }
+            nav {
+                class: style::TABS,
+                aria_label: "Repository",
+                a {
+                    class: {if tab == Tab::Code { style::TAB_ACTIVE } else { style::TAB }},
+                    href: {base.as_str()},
+                    aria_current: {if tab == Tab::Code { "page" } else { "false" }},
+                    "Code"
+                }
+                a {
+                    class: {if tab == Tab::Commits { style::TAB_ACTIVE } else { style::TAB }},
+                    href: {commits.as_str()},
+                    aria_current: {if tab == Tab::Commits { "page" } else { "false" }},
+                    "Commits"
+                }
+            }
+        }
+    }
+}
+
+fn empty_repo_markup() -> impl Render {
+    html! {
+        section {
+            class: style::PANEL,
+            div {
+                class: "flex flex-col items-center gap-2 px-4 py-12 text-center",
+                h2 { class: "text-lg font-semibold text-ink", "This repository is empty." }
+                p { class: style::MUTED, "Push a branch to it and its files show up here." }
+            }
+        }
+    }
+}
+
+/// The branch and tag dropdown. Each entry links to the same `kind` of page
+/// (`tree`, `blob`, `commits`) at the same `path` on that ref.
+fn ref_picker<'a>(cx: &'a Cx, refs: &'a Refs, at: &'a At, kind: &'a str, path: &'a str) -> impl Render + 'a {
+    html! {
+        details {
+            class: style::DROPDOWN,
+            data_dropdown: true,
+            summary {
+                class: style::NAV_BUTTON,
+                aria_label: "Switch branch or tag",
+                span { class: "text-ink-muted", aria_hidden: "true", {Raw(ICON_BRANCH)} }
+                span { class: "max-w-48 truncate font-mono text-xs", {at.label()} }
+                span { class: style::CARET, aria_hidden: "true", "▾" }
+            }
+            div {
+                class: style::REF_MENU,
+                p { class: style::DROPDOWN_HEADER, "Branches" }
+                for branch in &refs.branches {
+                    a {
+                        class: {if !at.detached && branch.name == at.rev { style::DROPDOWN_ITEM_ACTIVE } else { style::DROPDOWN_ITEM }},
+                        href: {cx.url(kind, &branch.name, path)},
+                        {branch.name.as_str()}
+                        if branch.is_head {
+                            span { class: "ml-2 text-xs text-ink-muted", "default" }
+                        }
+                    }
+                }
+                if !refs.tags.is_empty() {
+                    p { class: "border-y border-line px-4 py-2 text-sm text-ink-muted", "Tags" }
+                    for tag in &refs.tags {
+                        a {
+                            class: {if !at.detached && tag.name == at.rev { style::DROPDOWN_ITEM_ACTIVE } else { style::DROPDOWN_ITEM }},
+                            href: {cx.url(kind, &tag.name, path)},
+                            {tag.name.as_str()}
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `name / dir / file`, every part but the last a link to that directory.
+fn breadcrumbs<'a>(cx: &'a Cx, at: &'a At, path: &'a str) -> impl Render + 'a {
+    let parts: Vec<(&str, &str)> = path
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .scan(0, |end, part| {
+            let start = path[*end..].find(part).map_or(*end, |i| *end + i);
+            *end = start + part.len();
+            Some((part, &path[..*end]))
+        })
+        .collect();
+    let last = parts.len();
+    html! {
+        nav {
+            class: style::BREADCRUMBS,
+            aria_label: "Path",
+            if last == 0 {
+                span { class: "font-semibold text-ink", {cx.name.as_str()} }
+            } else {
+                a { class: "font-semibold text-accent hover:underline", href: {tree_link(cx, at, "")}, {cx.name.as_str()} }
+            }
+            for (i, (part, prefix)) in parts.iter().enumerate() {
+                span { class: "text-ink-muted", aria_hidden: "true", "/" }
+                if i + 1 == last {
+                    span { class: "font-semibold text-ink", aria_current: "page", {*part} }
+                } else {
+                    a { class: "text-accent hover:underline", href: {tree_link(cx, at, prefix)}, {*part} }
+                }
+            }
+        }
+    }
+}
+
+/// The header strip naming the newest commit that touched what is shown.
+fn latest_commit<'a>(cx: &'a Cx, commit: &'a CommitSummary) -> impl Render + 'a {
+    let url = format!("{}/commit/{}", cx.base(), commit.id);
+    html! {
+        div {
+            class: style::PANEL_HEADER,
+            strong { class: "font-medium text-ink", {commit.author.name.as_str()} }
+            a {
+                class: "min-w-0 flex-1 truncate text-ink-muted hover:text-accent hover:underline",
+                href: {url.as_str()},
+                {commit.summary.as_str()}
+            }
+            a { class: style::HASH, href: {url.as_str()}, {commit.short_id.as_str()} }
+            time {
+                class: "text-xs",
+                datetime: {commit.author.time.to_rfc3339()},
+                title: {full_date(&commit.author.time)},
+                {short_date(&commit.author.time)}
+            }
+        }
+    }
+}
+
+fn entry_row<'a>(cx: &'a Cx, at: &'a At, entry: &'a TreeEntry) -> impl Render + 'a {
+    let (icon, href) = match entry.kind {
+        EntryKind::Dir => (ICON_DIR, Some(tree_link(cx, at, &entry.path))),
+        EntryKind::Submodule => (ICON_SUBMODULE, None),
+        EntryKind::File | EntryKind::Executable | EntryKind::Symlink => {
+            (ICON_FILE, Some(cx.url("blob", &at.rev, &entry.path)))
+        }
+    };
+    html! {
+        div {
+            class: style::LIST_ROW,
+            span { class: style::ENTRY_ICON, aria_hidden: "true", {Raw(icon)} }
+            if let Some(href) = &href {
+                a { class: style::ENTRY_LINK, href: {href.as_str()}, {entry.name.as_str()} }
+            } else {
+                span {
+                    class: "min-w-0 flex-1 truncate text-ink",
+                    {entry.name.as_str()}
+                    span { class: "ml-2 font-mono text-xs text-ink-muted", "@ " {&entry.id[..7]} }
+                }
+            }
+            if let Some(size) = entry.size {
+                span { class: style::ENTRY_META, {human_size(size)} }
+            }
+        }
+    }
+}
+
+fn log_row<'a>(cx: &'a Cx, commit: &'a CommitSummary, path: &'a str) -> impl Render + 'a {
+    let url = format!("{}/commit/{}", cx.base(), commit.id);
+    html! {
+        div {
+            class: "flex items-center gap-3 border-b border-line px-4 py-3 last:border-b-0 hover:bg-surface-muted",
+            div {
+                class: "flex min-w-0 flex-1 flex-col gap-0.5",
+                a {
+                    class: "truncate font-medium text-ink hover:text-accent hover:underline",
+                    href: {url.as_str()},
+                    {commit.summary.as_str()}
+                }
+                span {
+                    class: "text-xs text-ink-muted",
+                    strong { class: "font-medium text-ink", {commit.author.name.as_str()} }
+                    " committed "
+                    time {
+                        datetime: {commit.author.time.to_rfc3339()},
+                        title: {full_date(&commit.author.time)},
+                        {short_date(&commit.author.time)}
+                    }
+                }
+            }
+            a { class: style::HASH, href: {url.as_str()}, {commit.short_id.as_str()} }
+            a {
+                class: style::BUTTON_SECONDARY,
+                href: {cx.url("tree", &commit.id, path)},
+                title: "Browse the files at this commit",
+                aria_label: "Browse files",
+                {Raw(ICON_CODE)}
+            }
+        }
+    }
+}
+
+/// File content with line numbers; `#L12` in the URL highlights line 12.
+fn code_view(text: &str) -> impl Render + '_ {
+    let text = text.strip_suffix('\n').unwrap_or(text);
+    html! {
+        div {
+            class: "overflow-x-auto",
+            table {
+                class: "code-view",
+                tbody {
+                    for (i, line) in text.split('\n').enumerate() {
+                        tr {
+                            id: {format!("L{}", i + 1)},
+                            td { class: "ln", a { href: {format!("#L{}", i + 1)}, {i + 1} } }
+                            td { class: "lc", {line.strip_suffix('\r').unwrap_or(line)} }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Responses
+// ---------------------------------------------------------------------------
+
+fn not_found(user: Option<&User>) -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        wide_page(user, html! {
+            section {
+                class: "flex flex-col items-center gap-3 py-16 text-center",
+                p { class: "font-mono text-sm font-semibold text-accent", "404" }
+                h1 { class: style::H1, "Page not found" }
+                p {
+                    class: style::MUTED,
+                    "This repository, branch, file or commit does not exist, or you do not have access to it."
+                }
+                a { class: style::BUTTON, href: "/", "Go home" }
+            }
+        }),
+    )
+        .into_response()
+}
+
+fn internal_error(user: Option<&User>, err: impl std::fmt::Display) -> Response {
+    tracing::error!("browse: {err}");
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        wide_page(user, html! {
+            section {
+                class: "flex flex-col items-center gap-3 py-16 text-center",
+                h1 { class: style::H1, "Something went wrong" }
+                p { class: style::MUTED, "The page could not be loaded. Try again in a moment." }
+            }
+        }),
+    )
+        .into_response()
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+/// The tree page for `path`; the repository page itself for the root of the default view.
+fn tree_link(cx: &Cx, at: &At, path: &str) -> String {
+    cx.url("tree", &at.rev, path)
+}
+
+fn render_markdown(cx: &Cx, at: &At, file: &File, text: &str) -> String {
+    let blob = format!("{}/blob/{}", cx.base(), encode(&at.rev));
+    let raw = format!("{}/raw/{}", cx.base(), encode(&at.rev));
+    let dir = parent_dir(&file.path).unwrap_or("");
+    markdown::render(text, &LinkBase { blob: &blob, raw: &raw, dir })
+}
+
+fn is_markdown(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".md") || lower.ends_with(".markdown")
+}
+
+/// The directory above `path`; `None` at the root.
+fn parent_dir(path: &str) -> Option<&str> {
+    if path.is_empty() {
+        return None;
+    }
+    Some(path.rsplit_once('/').map_or("", |(dir, _)| dir))
+}
+
+fn line_count(text: &str) -> usize {
+    if text.is_empty() {
+        0
+    } else {
+        text.strip_suffix('\n').unwrap_or(text).split('\n').count()
+    }
+}
+
+/// Percent-encodes everything but unreserved characters and `/`, so branch
+/// names and paths with spaces, `#`, `?` or `%` survive a round trip.
+fn encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn human_size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let mut size = bytes as f64 / 1024.0;
+    let mut unit = 0;
+    while size >= 1024.0 && unit + 1 < UNITS.len() {
+        size /= 1024.0;
+        unit += 1;
+    }
+    format!("{size:.1} {}", UNITS[unit])
+}
+
+fn short_date(time: &chrono::DateTime<chrono::FixedOffset>) -> String {
+    time.format("%b %-d, %Y").to_string()
+}
+
+fn full_date(time: &chrono::DateTime<chrono::FixedOffset>) -> String {
+    time.format("%Y-%m-%d %H:%M:%S %:z").to_string()
+}
+
+/// Consecutive commits by the day they were written, in the author's time zone.
+fn group_by_day(commits: &[CommitSummary]) -> Vec<(String, Vec<&CommitSummary>)> {
+    let mut days: Vec<(String, Vec<&CommitSummary>)> = Vec::new();
+    for commit in commits {
+        let day = short_date(&commit.author.time);
+        match days.last_mut() {
+            Some((last, group)) if *last == day => group.push(commit),
+            _ => days.push((day, vec![commit])),
+        }
+    }
+    days
+}
+
+/// What the raw route serves a file as. Images get their type so READMEs can
+/// show them; everything else is plain text or a download.
+fn raw_content_type(name: &str, bytes: &[u8]) -> &'static str {
+    let ext = name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("avif") => "image/avif",
+        Some("ico") => "image/x-icon",
+        Some("svg") => "image/svg+xml",
+        _ if !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok() => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+// Small 16×16 icons, drawn in `currentColor`.
+
+const ICON_DIR: &str = r#"<svg class="inline size-4 text-brand-500" viewBox="0 0 16 16" fill="currentColor"><path d="M1.5 3.5A1.5 1.5 0 0 1 3 2h3.4l1.5 1.5H13a1.5 1.5 0 0 1 1.5 1.5v7A1.5 1.5 0 0 1 13 13.5H3A1.5 1.5 0 0 1 1.5 12z"/></svg>"#;
+const ICON_FILE: &str = r#"<svg class="inline size-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"><path d="M4 1.5h5L12.5 5v9.5h-8.5z"/><path d="M9 1.5V5h3.5"/></svg>"#;
+const ICON_SUBMODULE: &str = r#"<svg class="inline size-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="1.5" y="3" width="13" height="10" rx="1.5"/><path d="M5 8h6M8 5.5v5"/></svg>"#;
+const ICON_BRANCH: &str = r#"<svg class="inline size-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="5" r="1.5"/><path d="M4.5 5v6M11.5 6.5c0 3-3.5 2.5-6.5 4.5"/></svg>"#;
+const ICON_HISTORY: &str = r#"<svg class="inline size-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8a6 6 0 1 0 1.8-4.3"/><path d="M2 2.5v3h3"/><path d="M8 5v3.2l2 1.3"/></svg>"#;
+const ICON_BOOK: &str = r#"<svg class="inline size-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"><path d="M2 3h4a2 2 0 0 1 2 2v8.5a1.5 1.5 0 0 0-1.5-1.5H2zM14 3h-4a2 2 0 0 0-2 2v8.5a1.5 1.5 0 0 1 1.5-1.5H14z"/></svg>"#;
+const ICON_CODE: &str = r#"<svg class="inline size-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5"/></svg>"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{FixedOffset, TimeZone};
+    use rip_browse::Signature;
+
+    fn summary(id: &str) -> CommitSummary {
+        CommitSummary {
+            id: id.into(),
+            short_id: id[..7].into(),
+            summary: "s".into(),
+            author: Signature {
+                name: "a".into(),
+                email: "a@b".into(),
+                time: FixedOffset::east_opt(0).unwrap().with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap(),
+            },
+        }
+    }
+
+    fn refs(branches: &[&str], tags: &[&str]) -> Refs {
+        Refs {
+            branches: branches
+                .iter()
+                .map(|name| Branch {
+                    name: (*name).into(),
+                    is_head: false,
+                    commit: summary(&format!("{:b<40}", "b")),
+                })
+                .collect(),
+            tags: tags
+                .iter()
+                .map(|name| Tag {
+                    name: (*name).into(),
+                    message: None,
+                    commit: summary(&format!("{:t<40}", "t")),
+                })
+                .collect(),
+        }
+    }
+
+    fn split<'r>(refs: &Refs, rest: &'r str) -> Option<(Option<String>, &'r str)> {
+        split_ref(refs, rest).map(|(at, path)| (at.map(|at| at.rev), path))
+    }
+
+    #[test]
+    fn refs_with_slashes_are_matched_longest_first() {
+        let refs = refs(&["main", "feature/login", "feature"], &["v1.0", "main"]);
+        assert_eq!(split(&refs, "main"), Some((Some("main".into()), "")));
+        assert_eq!(split(&refs, "main/src/lib.rs"), Some((Some("main".into()), "src/lib.rs")));
+        assert_eq!(
+            split(&refs, "feature/login/src/lib.rs"),
+            Some((Some("feature/login".into()), "src/lib.rs"))
+        );
+        assert_eq!(split(&refs, "feature/other.rs"), Some((Some("feature".into()), "other.rs")));
+        assert_eq!(split(&refs, "v1.0/README.md"), Some((Some("v1.0".into()), "README.md")));
+        // A prefix of a name is not that name.
+        assert_eq!(split(&refs, "mainline/x"), None);
+        // The branch wins over the tag of the same name.
+        let at = split_ref(&refs, "main").unwrap().0.unwrap();
+        assert!(at.commit.starts_with('b'));
+    }
+
+    #[test]
+    fn only_full_hashes_and_known_refs_are_accepted() {
+        let refs = refs(&["main"], &[]);
+        let hash = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(split(&refs, hash), Some((None, "")));
+        assert_eq!(split(&refs, &format!("{hash}/src")), Some((None, "src")));
+        for rest in ["HEAD", "HEAD~1", "main~1", "main^", "0123456", "@{-1}", ":/fix", "-n"] {
+            assert_eq!(split(&refs, rest), None, "{rest}");
+        }
+        assert_eq!(split(&refs, &format!("{hash}x")), None);
+    }
+
+    #[test]
+    fn urls_are_encoded() {
+        assert_eq!(encode("feature/a b#c?d%"), "feature/a%20b%23c%3Fd%25");
+        assert_eq!(encode("src/lib.rs"), "src/lib.rs");
+        assert_eq!(encode("ä"), "%C3%A4");
+    }
+
+    #[test]
+    fn helpers() {
+        assert_eq!(parent_dir(""), None);
+        assert_eq!(parent_dir("a"), Some(""));
+        assert_eq!(parent_dir("a/b/c"), Some("a/b"));
+        assert_eq!(line_count(""), 0);
+        assert_eq!(line_count("a\nb\n"), 2);
+        assert_eq!(line_count("a\nb"), 2);
+        assert_eq!(human_size(12), "12 B");
+        assert_eq!(human_size(2048), "2.0 KB");
+        assert_eq!(raw_content_type("a.png", b"\x89PNG"), "image/png");
+        assert_eq!(raw_content_type("a.html", b"<script>"), "text/plain; charset=utf-8");
+        assert_eq!(raw_content_type("a.bin", b"\0"), "application/octet-stream");
+    }
+}
+
+/// The pages end to end: a real repository pushed with the `git` CLI, served
+/// through the router.
+#[cfg(test)]
+mod page_tests {
+    use std::{path::Path as FsPath, process::Command};
+
+    use axum::{
+        body::{Body, to_bytes},
+        http::Request,
+    };
+    use rip_api::{CreateRepoRequest, Visibility};
+    use tower::ServiceExt;
+
+    use super::*;
+    use crate::{
+        repos::create_repo,
+        test_util::{TempDir, session_cookie, test_db, test_user},
+    };
+
+    struct Setup {
+        app: Router,
+        ada_cookie: String,
+        bob_cookie: String,
+        _root: TempDir,
+        _work: TempDir,
+    }
+
+    fn git(dir: &FsPath, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com"])
+            .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
+            .args(args)
+            .current_dir(dir)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    fn write(dir: &FsPath, path: &str, content: &str) {
+        let path = dir.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+
+    async fn setup() -> Setup {
+        let db = test_db().await;
+        let root = TempDir::new();
+        let ada = test_user(&db, "ada").await;
+        let bob = test_user(&db, "bob").await;
+        for (name, visibility) in [("site", Visibility::Public), ("secret", Visibility::Private), ("empty", Visibility::Public)] {
+            let req = CreateRepoRequest { name: name.into(), description: format!("The {name} repo"), visibility };
+            create_repo(&db, root.path(), &ada, req).await.unwrap();
+        }
+
+        let work = TempDir::new();
+        let dir = work.path();
+        git(dir, &["init", "-q", "-b", "main"]);
+        write(dir, "README.md", "# Hello site\n\nSee [setup](docs/setup.md).\n\n<script>alert(1)</script>\n");
+        write(dir, "src/lib.rs", "pub fn hi() {}\n// <b>not bold</b>\n");
+        write(dir, "docs/setup.md", "Run it.\n");
+        write(dir, "dir with space/a#b.txt", "odd name\n");
+        git(dir, &["add", "-A"]);
+        git(dir, &["commit", "-q", "-m", "First commit", "-m", "With a body."]);
+        git(dir, &["tag", "v1.0"]);
+        git(dir, &["checkout", "-q", "-b", "feature/login"]);
+        write(dir, "src/login.rs", "fn login() {}\n");
+        git(dir, &["add", "-A"]);
+        git(dir, &["commit", "-q", "-m", "Add login"]);
+        git(dir, &["checkout", "-q", "main"]);
+        for repo in ["site", "secret"] {
+            let bare = root.path().join(format!("ada/{repo}.git"));
+            git(dir, &["push", "-q", bare.to_str().unwrap(), "--all"]);
+            git(dir, &["push", "-q", bare.to_str().unwrap(), "--tags"]);
+            git(&bare, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+        }
+
+        let app = super::super::router().with_state(AppState {
+            db: db.clone(),
+            repos_root: root.path().to_path_buf(),
+        });
+        Setup {
+            app,
+            ada_cookie: session_cookie(&db, &ada).await,
+            bob_cookie: session_cookie(&db, &bob).await,
+            _root: root,
+            _work: work,
+        }
+    }
+
+    async fn get_as(app: &Router, uri: &str, cookie: Option<&str>) -> (StatusCode, String, Response) {
+        let mut request = Request::get(uri);
+        if let Some(cookie) = cookie {
+            request = request.header(header::COOKIE, cookie);
+        }
+        let response = app.clone().oneshot(request.body(Body::empty()).unwrap()).await.unwrap();
+        let status = response.status();
+        let (parts, body) = response.into_parts();
+        let body = to_bytes(body, usize::MAX).await.unwrap();
+        let text = String::from_utf8_lossy(&body).into_owned();
+        (status, text, Response::from_parts(parts, Body::empty()))
+    }
+
+    async fn get(app: &Router, uri: &str) -> (StatusCode, String) {
+        let (status, body, _) = get_as(app, uri, None).await;
+        (status, body)
+    }
+
+    #[tokio::test]
+    async fn overview_shows_files_and_readme() {
+        let s = setup().await;
+        let (status, body) = get(&s.app, "/ada/site").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains("The site repo"));
+        assert!(body.contains("href=\"/ada/site/tree/main/src\""), "{body}");
+        assert!(body.contains("href=\"/ada/site/blob/main/README.md\""));
+        assert!(body.contains("href=\"/ada/site/tree/main/dir%20with%20space\""));
+        assert!(body.contains("<h1>Hello site</h1>"), "{body}");
+        assert!(body.contains("href=\"/ada/site/blob/main/docs/setup.md\""));
+        // README HTML is shown as text.
+        assert!(!body.contains("<script>alert"), "{body}");
+        assert!(body.contains("First commit"));
+        // The ref picker lists both branches and the tag.
+        assert!(body.contains("href=\"/ada/site/tree/feature/login\""));
+        assert!(body.contains("href=\"/ada/site/tree/v1.0\""));
+        // Owner and repository names are matched without case.
+        assert_eq!(get(&s.app, "/ADA/Site").await.0, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn branches_with_slashes_and_odd_paths_work() {
+        let s = setup().await;
+        let (status, body) = get(&s.app, "/ada/site/tree/feature/login/src").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains("login.rs"));
+        assert!(body.contains("href=\"/ada/site/blob/feature/login/src/login.rs\""));
+
+        let (status, body) = get(&s.app, "/ada/site/blob/main/dir%20with%20space/a%23b.txt").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains("odd name"));
+
+        // main has no login.rs.
+        assert_eq!(get(&s.app, "/ada/site/blob/main/src/login.rs").await.0, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn blob_escapes_code_and_raw_is_plain_text() {
+        let s = setup().await;
+        let (status, body) = get(&s.app, "/ada/site/blob/main/src/lib.rs").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("&lt;b&gt;not bold&lt;/b&gt;"), "{body}");
+        assert!(body.contains("id=\"L2\""));
+
+        let (status, body, response) = get_as(&s.app, "/ada/site/raw/main/README.md", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.starts_with("# Hello site"));
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "text/plain; charset=utf-8");
+        assert_eq!(response.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert!(response.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap().contains("sandbox"));
+    }
+
+    #[tokio::test]
+    async fn wrong_page_kind_redirects() {
+        let s = setup().await;
+        let (_, _, response) = get_as(&s.app, "/ada/site/tree/main/README.md", None).await;
+        assert!(response.status().is_redirection());
+        assert_eq!(response.headers()[header::LOCATION], "/ada/site/blob/main/README.md");
+        let (_, _, response) = get_as(&s.app, "/ada/site/blob/main/src", None).await;
+        assert_eq!(response.headers()[header::LOCATION], "/ada/site/tree/main/src");
+    }
+
+    #[tokio::test]
+    async fn log_and_commit_pages() {
+        let s = setup().await;
+        let (status, body) = get(&s.app, "/ada/site/commits/feature/login").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains("Add login") && body.contains("First commit"));
+
+        // Only commits touching the path.
+        let (_, body) = get(&s.app, "/ada/site/commits/feature/login/docs").await;
+        assert!(body.contains("First commit") && !body.contains("Add login"), "{body}");
+
+        let (_, body) = get(&s.app, "/ada/site/commits").await;
+        let id = body.split("/ada/site/commit/").nth(1).unwrap()[..40].to_owned();
+        let (status, body) = get(&s.app, &format!("/ada/site/commit/{id}")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("With a body.") && body.contains("ada@example.com"));
+
+        // An abbreviated hash redirects to the full one.
+        let (_, _, response) = get_as(&s.app, &format!("/ada/site/commit/{}", &id[..8]), None).await;
+        assert_eq!(response.headers()[header::LOCATION], format!("/ada/site/commit/{id}").as_str());
+
+        // Browsing at a full hash works.
+        assert_eq!(get(&s.app, &format!("/ada/site/tree/{id}/src")).await.0, StatusCode::OK);
+
+        // Pages past the cap, or past the end, are not found.
+        assert_eq!(get(&s.app, "/ada/site/commits/main?page=2").await.0, StatusCode::NOT_FOUND);
+        let past_cap = format!("/ada/site/commits/main?page={}", LOG_MAX_PAGE + 1);
+        assert_eq!(get(&s.app, &past_cap).await.0, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn free_form_revisions_are_not_found() {
+        let s = setup().await;
+        for uri in [
+            "/ada/site/tree/HEAD",
+            "/ada/site/tree/main~1",
+            "/ada/site/tree/main%5E",
+            "/ada/site/blob/HEAD:README.md",
+            "/ada/site/commits/@%7B-1%7D",
+            "/ada/site/commit/main",
+            "/ada/site/commit/HEAD~1",
+            "/ada/site/commit/abc",
+            "/ada/site/tree/main/../../secret",
+        ] {
+            assert_eq!(get(&s.app, uri).await.0, StatusCode::NOT_FOUND, "{uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn private_and_missing_repositories_are_not_found() {
+        let s = setup().await;
+        for uri in ["/ada/secret", "/ada/secret/tree/main", "/ada/secret/raw/main/README.md", "/ada/secret/commits"] {
+            assert_eq!(get(&s.app, uri).await.0, StatusCode::NOT_FOUND, "anonymous {uri}");
+            assert_eq!(get_as(&s.app, uri, Some(&s.bob_cookie)).await.0, StatusCode::NOT_FOUND, "bob {uri}");
+            assert_eq!(get_as(&s.app, uri, Some(&s.ada_cookie)).await.0, StatusCode::OK, "ada {uri}");
+        }
+        let (_, body, _) = get_as(&s.app, "/ada/secret", Some(&s.ada_cookie)).await;
+        assert!(body.contains("Private"));
+
+        for uri in ["/ada/nope", "/nobody/site", "/ada/nope/tree/main", "/ada/site/tree/nope"] {
+            let (status, body) = get(&s.app, uri).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+            assert!(body.contains("Page not found"), "{uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn empty_repository_says_so() {
+        let s = setup().await;
+        let (status, body) = get(&s.app, "/ada/empty").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains("This repository is empty."));
+        assert_eq!(get(&s.app, "/ada/empty/commits").await.0, StatusCode::OK);
+        assert_eq!(get(&s.app, "/ada/empty/tree/main").await.0, StatusCode::NOT_FOUND);
+    }
+}

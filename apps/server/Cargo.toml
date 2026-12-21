@@ -19,6 +19,9 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 rip_api = { path = "../../crates/rip_api", features = ["sqlx"] }
 rip_logger = { path = "../../crates/rip_logger" }
+rip_browse = { path = "../../crates/rip_browse" }
+# READMEs and .md files; only the HTML writer.
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 rip_templating = { version = "0.5.0", path = "../../crates/rip_templating", features = ["axum"] }
 argon2 = "0.5"
 rand = "0.8"
