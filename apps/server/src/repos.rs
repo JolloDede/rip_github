@@ -114,6 +114,14 @@ pub async fn create_repo(
     Ok(repo)
 }
 
+/// The repositories `owner_id` owns, newest first.
+pub async fn repos_owned_by(db: &Db, owner_id: i64) -> sqlx::Result<Vec<Repo>> {
+    sqlx::query_as("SELECT * FROM repo WHERE owner_id = ? ORDER BY created_at DESC, id DESC")
+        .bind(owner_id)
+        .fetch_all(db)
+        .await
+}
+
 /// The API view of `repo`, whose owner is `owner_username`.
 pub fn repo_info(repo: &Repo, owner_username: &str) -> RepoInfo {
     RepoInfo {
@@ -211,6 +219,25 @@ mod tests {
 
     fn is_internal(result: &Result<Repo, CreateRepoFailure>) -> bool {
         matches!(result, Err(CreateRepoFailure::Internal(_)))
+    }
+
+    #[tokio::test]
+    async fn lists_only_the_owners_repositories_newest_first() {
+        let db = test_db().await;
+        let root = TempDir::new();
+        let ada = test_user(&db, "ada").await;
+        let bob = test_user(&db, "bob").await;
+        create_repo(&db, root.path(), &ada, req("first")).await.unwrap();
+        create_repo(&db, root.path(), &bob, req("bobs")).await.unwrap();
+        create_repo(&db, root.path(), &ada, req("second")).await.unwrap();
+
+        let names: Vec<String> = repos_owned_by(&db, ada.id)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|repo| repo.name)
+            .collect();
+        assert_eq!(names, ["second", "first"]);
     }
 
     #[tokio::test]

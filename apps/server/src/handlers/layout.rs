@@ -71,7 +71,8 @@ fn shell<'a>(
 }
 
 /// The bar across the top: the site name on the left; for a signed-in user a
-/// "+" menu (New repository) and a menu under their name (Sign out) on the
+/// "+" menu (New repository) and a menu under their name (Your profile,
+/// Sign out) on the
 /// right, otherwise links to sign in or register.
 fn navbar(user: Option<&User>) -> impl Render + '_ {
     html! {
@@ -117,6 +118,11 @@ fn navbar(user: Option<&User>) -> impl Render + '_ {
                                     class: style::DROPDOWN_HEADER,
                                     "Signed in as "
                                     strong { class: "text-ink", {user.username.as_str()} }
+                                }
+                                a {
+                                    class: style::DROPDOWN_ITEM,
+                                    href: {rip_api::user_page(&user.username)},
+                                    "Your profile"
                                 }
                                 form {
                                     method: "post",
@@ -164,6 +170,8 @@ mod tests {
         assert!(html.contains(&format!("href=\"{}\"", rip_api::NEW_REPO_PAGE)));
         assert!(html.contains("New repository"));
         assert!(html.contains("dede"));
+        assert!(html.contains("href=\"/dede\""));
+        assert!(html.contains("Your profile"));
         assert!(html.contains(&format!("action=\"{LOGOUT}\"")));
         assert!(!html.contains("href=\"/login\""));
     }

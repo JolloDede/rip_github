@@ -4,6 +4,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
+use rip_api::user_page;
 use rip_templating::html;
 
 mod auth;
@@ -45,7 +46,9 @@ async fn home(user: Option<CurrentUser>) -> Response {
                 class: style::MUTED,
                 "Welcome back, "
                 strong { class: "text-ink", {user.username.as_str()} }
-                ". Create a repository from the + menu at the top."
+                ". Your repositories are on "
+                a { class: style::LINK, href: {user_page(&user.username)}, "your profile" }
+                "."
             }
         } else {
             p {

@@ -1501,6 +1501,7 @@ mod page_tests {
         let app = super::super::router().with_state(AppState {
             db: db.clone(),
             repos_root: root.path().to_path_buf(),
+            hook_secret: None,
         });
         Setup {
             app,
