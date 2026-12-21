@@ -71,8 +71,11 @@ pub struct Author {
     pub name: String,
 }
 
+/// A commit of one repository. The same hash can be stored for several
+/// repositories, once each; `(repo_id, hash_id)` is unique.
 #[derive(Clone, Debug, PartialEq, Eq, FromRow, Serialize, Deserialize)]
 pub struct CommitMeta {
+    pub id: i64,
     pub hash_id: String,
     pub author: String,
     pub message: String,
@@ -113,7 +116,8 @@ pub struct Tag {
 #[derive(Clone, Debug, PartialEq, Eq, FromRow, Serialize, Deserialize)]
 pub struct CommitTag {
     pub tag_id: i64,
-    pub commit_hash_id: String,
+    /// `commit_meta.id`.
+    pub commit_id: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, FromRow, Serialize, Deserialize)]
@@ -128,7 +132,8 @@ pub struct IssueComment {
 #[derive(Clone, Debug, PartialEq, Eq, FromRow, Serialize, Deserialize)]
 pub struct CommitIssue {
     pub issue_id: i64,
-    pub commit_hash_id: String,
+    /// `commit_meta.id`.
+    pub commit_id: i64,
     pub relation_type: String,
 }
 
@@ -140,7 +145,8 @@ pub struct IssueEvent {
     pub created_at: DateTime<Utc>,
     pub actor_id: Option<i64>,
     pub comment_id: Option<i64>,
-    pub commit_hash_id: Option<String>,
+    /// `commit_meta.id`.
+    pub commit_id: Option<i64>,
     pub from_status: Option<String>,
     pub to_status: Option<String>,
     pub assignee_id: Option<i64>,

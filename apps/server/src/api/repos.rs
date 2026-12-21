@@ -8,6 +8,7 @@ use axum::{
 };
 use rip_api::{ApiErrorBody, CreateRepoRequest};
 
+use super::api_error;
 use crate::{
     AppState,
     db::models::User,
@@ -84,10 +85,6 @@ pub async fn create(
     }
 }
 
-fn api_error(status: StatusCode, body: ApiErrorBody) -> Response {
-    (status, Json(body)).into_response()
-}
-
 #[cfg(test)]
 mod tests {
     use axum::{
@@ -124,6 +121,7 @@ mod tests {
             .with_state(AppState {
                 db: db.clone(),
                 repos_root: root.path().to_path_buf(),
+                hook_secret: None,
             });
         Setup {
             app,
