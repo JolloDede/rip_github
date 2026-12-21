@@ -15,7 +15,7 @@ use gix::{
 
 use crate::{
     Branch, CommitDetail, CommitSummary, EntryKind, Error, File, FileContent, LogPage, Readme,
-    Result, Signature, Tag, TreeEntry,
+    RefKind, Result, RevPath, Signature, Tag, TreeEntry,
 };
 
 /// Files larger than this are not loaded by [`Repo::file`]; their content is
@@ -305,6 +305,66 @@ impl Repo {
         Ok(self.find_commit(rev)?.id.to_string())
     }
 
+    /// Splits the `{ref}/{path}` part of a URL such as `/tree/feature/login/src/lib.rs`,
+    /// where the ref name may itself contain `/`.
+    ///
+    /// The longest branch or tag name that `rest` starts with wins, ending at
+    /// a `/` or at the end; a branch wins over a tag of the same name, like
+    /// [`Repo::tree`] and the rest resolve it. Failing that, `rest` may start
+    /// with a full 40-digit commit hash. Abbreviated hashes and `~`/`^`
+    /// suffixes are not accepted, so URLs stay unambiguous.
+    ///
+    /// Each candidate is looked up directly (one ref lookup per `/` in the
+    /// name part), without listing branches or tags. `rest` is the decoded
+    /// URL bytes; leading and trailing `/` are ignored. `None` when nothing fits.
+    pub fn split_rev_path(&self, rest: impl AsRef<[u8]>) -> Result<Option<RevPath>> {
+        let rest = trim_slashes(rest.as_ref());
+        if rest.is_empty() {
+            return Ok(None);
+        }
+        // Where a ref name may end: before each `/`, and at the end. Longest first.
+        let mut ends: Vec<usize> = rest.iter().enumerate().filter(|(_, b)| **b == b'/').map(|(i, _)| i).collect();
+        ends.push(rest.len());
+        for &end in ends.iter().rev() {
+            let Ok(name) = std::str::from_utf8(&rest[..end]) else { continue };
+            for (kind, prefix) in [(RefKind::Branch, "refs/heads/"), (RefKind::Tag, "refs/tags/")] {
+                let full_name = format!("{prefix}{name}");
+                if gix::refs::FullName::try_from(full_name.as_str()).is_err() {
+                    continue;
+                }
+                let Some(mut reference) = self.repo.try_find_reference(full_name.as_str())? else { continue };
+                // A ref that does not lead to a commit cannot be browsed; try a shorter name.
+                let Some(commit) = reference.peel_to_id().ok().and_then(|id| self.peel_commit(id.detach())) else {
+                    continue;
+                };
+                return Ok(Some(RevPath {
+                    name: name.to_owned(),
+                    rev: full_name,
+                    kind,
+                    commit: commit.id.to_string(),
+                    path: trim_slashes(&rest[end..]).to_vec(),
+                }));
+            }
+        }
+
+        let (hash, after) = rest.split_at(rest.len().min(40));
+        let is_hash = hash.len() == 40 && hash.iter().all(u8::is_ascii_hexdigit);
+        if !is_hash || !(after.is_empty() || after[0] == b'/') {
+            return Ok(None);
+        }
+        let hash = std::str::from_utf8(hash).expect("hex digits are ASCII");
+        let Some(commit) = self.resolve_base(hash)?.and_then(|id| self.peel_commit(id)) else {
+            return Ok(None);
+        };
+        Ok(Some(RevPath {
+            name: hash.to_owned(),
+            rev: hash.to_owned(),
+            kind: RefKind::Commit,
+            commit: commit.id.to_string(),
+            path: trim_slashes(after).to_vec(),
+        }))
+    }
+
     // -----------------------------------------------------------------------
 
     /// Resolves `rev` (see the crate docs for what is accepted) to a commit.
@@ -490,6 +550,12 @@ fn commit_seconds(commit: &gix::Commit<'_>) -> i64 {
 /// The entry at the already normalized, `/`-separated `path` under `tree`.
 fn lookup<'r>(tree: &gix::Tree<'r>, path: &[u8]) -> Result<Option<gix::object::tree::Entry<'r>>> {
     Ok(tree.lookup_entry(path.split(|b| *b == b'/'))?)
+}
+
+fn trim_slashes(path: &[u8]) -> &[u8] {
+    let start = path.iter().position(|b| *b != b'/').unwrap_or(path.len());
+    let end = path.iter().rposition(|b| *b != b'/').map_or(start, |i| i + 1);
+    &path[start..end.max(start)]
 }
 
 fn lossy(bytes: &[u8]) -> String {

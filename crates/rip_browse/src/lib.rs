@@ -11,6 +11,7 @@
 //! * the README of a directory ([`Repo::readme`]);
 //! * the commit log, optionally only commits touching a path ([`Repo::log`]);
 //! * one commit's details ([`Repo::commit`]).
+//! * splitting a URL's `{ref}/{path}` when ref names contain `/` ([`Repo::split_rev_path`]).
 //!
 //! Every value returned is owned plain data (strings, ids, dates), so a
 //! template can render it without touching `gix`.
