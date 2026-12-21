@@ -447,7 +447,7 @@ mod tests {
             let req = CreateRepoRequest { name: name.into(), visibility, ..Default::default() };
             repos::create_repo(&db, root.path(), &ada, req).await.unwrap();
         }
-        let app = router().with_state(AppState { db: db.clone(), repos_root: root.path().into() });
+        let app = router().with_state(AppState { db: db.clone(), repos_root: root.path().into(), hook_secret: None });
 
         let (status, html) = get_page(&app, "/ada", &session_cookie(&db, &ada).await).await;
         assert_eq!(status, StatusCode::OK);
