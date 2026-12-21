@@ -107,6 +107,11 @@ fn navbar(user: Option<&User>) -> impl Render + '_ {
                                     href: {rip_api::user_page(&user.username)},
                                     "Your profile"
                                 }
+                                a {
+                                    class: style::DROPDOWN_ITEM,
+                                    href: super::keys::KEYS_PAGE,
+                                    "SSH keys"
+                                }
                                 form {
                                     method: "post",
                                     action: LOGOUT,
