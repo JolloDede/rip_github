@@ -80,7 +80,7 @@ async fn overview(
 ) -> Response {
     browse(state, user, owner, name, |cx| {
         let Some(at) = cx.default_at()? else {
-            return Ok(cx.page(Tab::Code, empty_repo_markup()));
+            return Ok(cx.page(Tab::Code, empty_repo_markup(cx)));
         };
         tree_page(cx, &at, b"")
     })
@@ -146,7 +146,7 @@ async fn commits_default(
 ) -> Response {
     browse(state, user, owner, name, move |cx| {
         let Some(at) = cx.default_at()? else {
-            return Ok(cx.page(Tab::Commits, empty_repo_markup()));
+            return Ok(cx.page(Tab::Commits, empty_repo_markup(cx)));
         };
         commits_page(cx, &at, b"", query.page)
     })
@@ -236,6 +236,9 @@ impl From<BrowseError> for PageError {
 struct Cx {
     user: Option<User>,
     owner: String,
+    owner_id: Option<i64>,
+    /// The bare repository's absolute path, which is also its push URL for now.
+    disk_path: String,
     name: String,
     description: String,
     private: bool,
@@ -296,6 +299,8 @@ fn open(found: OwnedRepo, user: Option<User>) -> Result<Cx, PageError> {
     Ok(Cx {
         user,
         owner: owner_username,
+        owner_id: repo.owner_id,
+        disk_path: repo.path.clone(),
         private: repo.visibility == rip_api::Visibility::Private,
         description: repo.description,
         name: repo.name,
@@ -901,17 +906,112 @@ fn repo_header(cx: &Cx, tab: Tab) -> impl Render + '_ {
     }
 }
 
-fn empty_repo_markup() -> impl Render {
+/// An empty repository. Its owner gets the commands to push to it, like
+/// GitHub's quick setup; everyone else only learns that it is empty.
+///
+/// The server has no git-over-HTTP or SSH endpoint yet, so the remote is the
+/// bare repository's folder on the server: it works from the server's own
+/// machine, or over SSH as `host:path`.
+fn empty_repo_markup(cx: &Cx) -> impl Render + '_ {
+    let is_owner = cx.user.as_ref().is_some_and(|user| Some(user.id) == cx.owner_id);
+    let remote = shell_quote(&cx.disk_path);
+    let new_repo = format!(
+        "echo \"# {name}\" >> README.md\n\
+         git init\n\
+         git add README.md\n\
+         git commit -m \"first commit\"\n\
+         git branch -M main\n\
+         git remote add origin {remote}\n\
+         git push -u origin main",
+        name = cx.name,
+    );
+    let existing = format!("git remote add origin {remote}\ngit branch -M main\ngit push -u origin main");
     html! {
-        section {
-            class: style::PANEL,
-            div {
-                class: "flex flex-col items-center gap-2 px-4 py-12 text-center",
-                h2 { class: "text-lg font-semibold text-ink", "This repository is empty." }
-                p { class: style::MUTED, "Push a branch to it and its files show up here." }
+        if is_owner {
+            section {
+                class: style::PANEL,
+                div {
+                    class: "flex flex-col gap-3 border-b border-line bg-brand-50 px-4 py-4 dark:bg-accent/10",
+                    h2 { class: "font-semibold text-ink", "Quick setup" }
+                    div {
+                        class: "flex items-stretch gap-2",
+                        input {
+                            class: "min-w-0 flex-1 rounded-control border border-line bg-surface px-3 py-1.5 font-mono text-sm text-ink",
+                            r#type: "text",
+                            id: "remote-url",
+                            value: {cx.disk_path.as_str()},
+                            readonly: true,
+                            aria_label: "Remote URL",
+                        }
+                        button {
+                            class: style::BUTTON_SECONDARY,
+                            r#type: "button",
+                            data_copy: "remote-url",
+                            "Copy"
+                        }
+                    }
+                    p {
+                        class: style::MUTED,
+                        "The remote is this repository's folder on the server, so pushing works from the server's machine, or over SSH as "
+                        code { class: "font-mono text-xs", "host:" {cx.disk_path.as_str()} }
+                        ". Pushing over HTTPS is not supported yet."
+                    }
+                }
+                {command_block("new-repo", "…or create a new repository on the command line", &new_repo)}
+                {command_block("existing-repo", "…or push an existing repository from the command line", &existing)}
+            }
+            script { {Raw(COPY_SCRIPT)} }
+        } else {
+            section {
+                class: style::PANEL,
+                div {
+                    class: "flex flex-col items-center gap-2 px-4 py-12 text-center",
+                    h2 { class: "text-lg font-semibold text-ink", "This repository is empty." }
+                    p { class: style::MUTED, "Once its owner pushes a branch, its files show up here." }
+                }
             }
         }
     }
+}
+
+/// A heading, a copy button and shell commands under it.
+fn command_block<'a>(id: &'a str, title: &'a str, commands: &'a str) -> impl Render + 'a {
+    html! {
+        div {
+            class: "flex flex-col gap-2 border-b border-line px-4 py-4 last:border-b-0",
+            div {
+                class: "flex items-center justify-between gap-3",
+                h3 { class: "text-sm font-semibold text-ink", {title} }
+                button {
+                    class: style::BUTTON_SECONDARY,
+                    r#type: "button",
+                    data_copy: {id},
+                    "Copy"
+                }
+            }
+            pre {
+                class: "overflow-x-auto rounded-control bg-surface-muted px-4 py-3 font-mono text-sm leading-relaxed text-ink",
+                id: {id},
+                {commands}
+            }
+        }
+    }
+}
+
+/// Copies the text (or value) of the element named by a button's
+/// `data-copy`, and says so on the button for a moment.
+const COPY_SCRIPT: &str = "document.querySelectorAll('[data-copy]').forEach(function(b){\
+    b.addEventListener('click',function(){\
+    var el=document.getElementById(b.dataset.copy);\
+    navigator.clipboard.writeText(el.value!==undefined?el.value:el.textContent).then(function(){\
+    var t=b.textContent;b.textContent='Copied';setTimeout(function(){b.textContent=t;},1500);});});});";
+
+/// `text` as one shell word: unchanged when it only has safe characters,
+/// otherwise in single quotes.
+fn shell_quote(text: &str) -> String {
+    let safe = !text.is_empty()
+        && text.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._-+:@%,=".contains(&b));
+    if safe { text.to_owned() } else { format!("'{}'", text.replace('\'', "'\\''")) }
 }
 
 /// The branch and tag dropdown. Each entry links to the same `kind` of page
@@ -1377,6 +1477,8 @@ mod tests {
 
     #[test]
     fn helpers() {
+        assert_eq!(shell_quote("/srv/git/a.git"), "/srv/git/a.git");
+        assert_eq!(shell_quote("/my repos/it's.git"), "'/my repos/it'\\''s.git'");
         assert_eq!(parent_dir(b""), None);
         assert_eq!(parent_dir(b"a"), Some(&b""[..]));
         assert_eq!(parent_dir(b"a/b/c"), Some(&b"a/b"[..]));
@@ -1738,6 +1840,13 @@ mod page_tests {
         let (status, body) = get(&s.app, "/ada/empty").await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert!(body.contains("This repository is empty."));
+        assert!(!body.contains("git push"), "only the owner sees push commands");
+
+        let (status, body, _) = get_as(&s.app, "/ada/empty", Some(&s.ada_cookie)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("Quick setup"), "{body}");
+        assert!(body.contains("git push -u origin main"));
+        assert!(body.contains("ada/empty.git"));
         assert_eq!(get(&s.app, "/ada/empty/commits").await.0, StatusCode::OK);
         assert_eq!(
             get(&s.app, "/ada/empty/tree/main").await.0,
