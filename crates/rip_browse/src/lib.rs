@@ -15,9 +15,23 @@
 //! Every value returned is owned plain data (strings, ids, dates), so a
 //! template can render it without touching `gix`.
 //!
-//! A revision (`rev`) is anything `git rev-parse` understands that leads to a
-//! commit: a branch or tag name, a full or abbreviated hash, `HEAD~2`, ...
+//! A revision (`rev`) leads to a commit and is one of: `HEAD`; a full ref name
+//! such as `refs/heads/main` or `refs/tags/v1.0`; a branch name, or failing
+//! that a tag name (a branch wins when both exist, so links should use
+//! [`Branch::full_name`] / [`Tag::full_name`]); or a hex hash of 4 to 40
+//! digits. Any of those may end in `~N` / `^N` parent steps, such as `main~2`.
+//! Nothing else of `git rev-parse` is accepted (no `:/text` searches, `@{...}`
+//! or ranges), so a revision straight from a URL cannot start an expensive walk.
 //! Paths are `/`-separated and relative to the repository root; `""` is the root.
+//! They are taken as bytes (`&str` works), so file names that are not UTF-8
+//! stay reachable through [`TreeEntry::path_bytes`].
+//!
+//! # Access control
+//!
+//! This crate knows nothing about who may see what. [`Browser::list`] returns
+//! every repository on disk, private ones included, and [`Browser::open`]
+//! opens any of them. The server must check the repository's visibility
+//! against the database before calling either on behalf of a visitor.
 
 mod error;
 mod repo;
@@ -29,7 +43,7 @@ use std::{
 };
 
 pub use error::{Error, Result};
-pub use repo::{MAX_FILE_SIZE, Repo};
+pub use repo::{MAX_FILE_SIZE, MAX_LOG_LIMIT, MAX_LOG_WALK, MAX_RAW_SIZE, Repo};
 pub use types::*;
 
 /// Finds and opens the bare repositories under one root directory.
@@ -53,6 +67,8 @@ impl Browser {
         &self.root
     }
 
+    /// **Includes private repositories**: filter by visibility before showing it.
+    ///
     /// Every `<owner>/<name>.git` directory under the root, sorted by owner
     /// then name. A missing root is an empty list. Directories that are not
     /// named `*.git` are skipped; whether each one really is a repository is
@@ -98,6 +114,8 @@ impl Browser {
     /// Opens `<root>/<owner>/<name>.git`. Names that could step outside the
     /// root (empty, `.`/`..`-prefixed, or containing a path separator) are
     /// refused as [`Error::RepoNotFound`], so names straight from a URL are safe.
+    ///
+    /// It does not check visibility: see the crate docs on access control.
     pub fn open(&self, owner: &str, name: &str) -> Result<Repo> {
         if !is_plain_name(owner) || !is_plain_name(name) {
             return Err(Error::RepoNotFound);

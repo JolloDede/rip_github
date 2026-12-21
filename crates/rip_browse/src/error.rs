@@ -14,6 +14,9 @@ pub enum Error {
     /// The path exists but is a file where a directory was expected, or the other way round.
     #[error("wrong kind of entry at {path}: expected a {expected}")]
     WrongKind { path: String, expected: &'static str },
+    /// The file is over [`crate::MAX_RAW_SIZE`], too large to serve raw.
+    #[error("file too large to serve: {path} ({size} bytes)")]
+    TooLarge { path: String, size: u64 },
     #[error(transparent)]
     Git(#[from] gix::Error),
     #[error(transparent)]

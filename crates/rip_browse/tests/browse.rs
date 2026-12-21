@@ -235,3 +235,101 @@ fn log_and_commit() {
     assert!(repo.commit("main~2").unwrap().parents.is_empty());
     assert_eq!(repo.commit_id("v1.0").unwrap(), log.commits[0].id);
 }
+
+/// A repository built to hit the review findings: a tag named like a branch,
+/// a mode-only change, a merge that throws away a side branch's change, a
+/// file name that is not UTF-8, a symlinked README and a branch whose tip
+/// has a malformed date.
+#[test]
+fn odd_repositories() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt, os::unix::fs::symlink};
+
+    let tmp = TempDir::new().unwrap();
+    let work = tmp.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    git(&work, &["init", "-q", "-b", "main"]);
+    fs::write(work.join("a.txt"), "one\n").unwrap();
+    commit(&work, "2026-01-01T10:00:00+00:00", "c1");
+    git(&work, &["tag", "main"]); // same name as the branch, at the old commit
+
+    fs::set_permissions(work.join("a.txt"), fs::Permissions::from_mode(0o755)).unwrap();
+    commit(&work, "2026-01-02T10:00:00+00:00", "chmod");
+
+    // A side branch changes a.txt, and the merge keeps main's version.
+    git(&work, &["checkout", "-q", "-b", "side"]);
+    fs::write(work.join("a.txt"), "side\n").unwrap();
+    commit(&work, "2026-01-03T10:00:00+00:00", "side change");
+    git(&work, &["checkout", "-q", "main"]);
+    git(&work, &["merge", "-q", "-s", "ours", "--no-edit", "side"]);
+
+    fs::write(work.join(OsStr::from_bytes(b"caf\xe9.txt")), "latin1\n").unwrap();
+    symlink("a.txt", work.join("README.md")).unwrap();
+    commit(&work, "2026-01-05T10:00:00+00:00", "odd names");
+
+    let root = tmp.path().join("repos");
+    fs::create_dir_all(root.join("ada")).unwrap();
+    git(tmp.path(), &["clone", "-q", "--bare", "work", "repos/ada/odd.git"]);
+    let bare = root.join("ada/odd.git");
+    git(&work, &["push", "-q", bare.to_str().unwrap(), "--tags"]);
+
+    // A commit whose date does not fit in an i64, and one gix cannot decode at all.
+    let tree = git(&bare, &["rev-parse", "main^{tree}"]);
+    let write_commit = |branch: &str, date: &str| {
+        let raw = format!("tree {tree}\nauthor A <a@x> {date}\ncommitter A <a@x> {date}\n\nbad date\n");
+        let file = tmp.path().join(branch);
+        fs::write(&file, raw).unwrap();
+        let id = git(&bare, &["hash-object", "-t", "commit", "-w", "--literally", file.to_str().unwrap()]);
+        git(&bare, &["update-ref", &format!("refs/heads/{branch}"), &id]);
+    };
+    write_commit("broken", "99999999999999999999 +0000");
+    write_commit("garbage", "notanumber +0000");
+
+    let repo = Browser::new(&root).open("ada", "odd").unwrap();
+
+    // 1. The branch wins over the tag of the same name; full names pick either.
+    let branches = repo.branches().unwrap();
+    let main = branches.iter().find(|b| b.name == "main").unwrap();
+    assert_eq!(main.full_name, "refs/heads/main");
+    assert_eq!(repo.commit("main").unwrap().summary, "odd names");
+    assert_eq!(repo.commit_id(&main.full_name).unwrap(), main.commit.id);
+    let tag = repo.tags().unwrap().into_iter().find(|t| t.name == "main").unwrap();
+    assert_eq!(tag.full_name, "refs/tags/main");
+    assert_eq!(repo.commit(&tag.full_name).unwrap().summary, "c1");
+
+    // 2. Only names and hashes, plus ~N / ^N.
+    for rev in [":/c1", "HEAD^{/c1}", "main@{0}", "@{-1}", "main:a.txt", "main..side", "main^{tree}", "refs/remotes/x"] {
+        assert!(matches!(repo.commit(rev), Err(Error::RevNotFound(_))), "{rev} should be refused");
+    }
+    assert_eq!(repo.commit("main~1^2").unwrap().summary, "side change");
+    assert_eq!(repo.commit("main^").unwrap().summary, "Merge branch 'side'");
+    assert_eq!(repo.commit("main^0").unwrap().summary, "odd names");
+    assert_eq!(repo.commit("main~99999999999").err().map(|e| e.is_not_found()), Some(true));
+    let short = &main.commit.id[..8];
+    assert_eq!(repo.commit(short).unwrap().id, main.commit.id);
+
+    // 3. The page size is capped.
+    assert!(repo.log("main", "", 0, 10_000).unwrap().commits.len() <= rip_browse::MAX_LOG_LIMIT);
+
+    // 6. The broken branch shows up with a fallback date, and its log works;
+    //    the undecodable one is left out instead of failing the list.
+    assert!(!branches.iter().any(|b| b.name == "garbage"));
+    let broken = branches.iter().find(|b| b.name == "broken").unwrap();
+    assert_eq!(broken.commit.author.time.timestamp(), 0);
+    assert_eq!(repo.log("broken", "", 0, 5).unwrap().commits[0].summary, "bad date");
+
+    // 7. The chmod counts; the side branch's discarded change and the merge do not.
+    let a: Vec<_> = repo.log("main", "a.txt", 0, 10).unwrap().commits.into_iter().map(|c| c.summary).collect();
+    assert_eq!(a, ["chmod", "c1"]);
+    // Without a path everything shows.
+    assert_eq!(repo.log("main", "", 0, 10).unwrap().commits.len(), 5);
+
+    // 8. A name that is not UTF-8 can be opened through its path bytes.
+    let entry = repo.tree("main", "").unwrap().into_iter().find(|e| e.name.starts_with("caf")).unwrap();
+    assert_eq!(entry.path_bytes, b"caf\xe9.txt");
+    assert_eq!(repo.file("main", &entry.path_bytes).unwrap().text(), Some("latin1\n"));
+    assert_eq!(repo.raw("main", &entry.path_bytes).unwrap(), b"latin1\n");
+    assert_eq!(repo.log("main", &entry.path_bytes, 0, 10).unwrap().commits.len(), 1);
+
+    // A symlinked README is not shown as the README.
+    assert_eq!(repo.readme("main", "").unwrap(), None);
+}

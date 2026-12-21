@@ -53,6 +53,9 @@ pub struct CommitDetail {
 pub struct Branch {
     /// Short name, such as `main` or `feature/x`.
     pub name: String,
+    /// Full ref name, such as `refs/heads/main`. Use this as the `rev` in links:
+    /// unlike the short name it cannot be confused with a tag.
+    pub full_name: String,
     /// Whether `HEAD` points at this branch.
     pub is_head: bool,
     pub commit: CommitSummary,
@@ -63,6 +66,9 @@ pub struct Branch {
 pub struct Tag {
     /// Short name, such as `v1.0`.
     pub name: String,
+    /// Full ref name, such as `refs/tags/v1.0`. Use this as the `rev` in links:
+    /// a branch of the same name would win over the short name.
+    pub full_name: String,
     /// The tag message for an annotated tag; `None` for a lightweight one.
     pub message: Option<String>,
     pub commit: CommitSummary,
@@ -96,8 +102,12 @@ impl EntryKind {
 pub struct TreeEntry {
     /// File or directory name, without any `/`.
     pub name: String,
-    /// Path from the repository root, `/`-separated.
+    /// Path from the repository root, `/`-separated, for display. Names that
+    /// are not UTF-8 are shown lossily here; link with [`path_bytes`](Self::path_bytes).
     pub path: String,
+    /// The exact path bytes, to percent-encode into links and pass back to
+    /// [`crate::Repo::tree`], [`crate::Repo::file`] and the rest.
+    pub path_bytes: Vec<u8>,
     pub kind: EntryKind,
     /// Hex hash of the blob, tree or (for a submodule) commit.
     pub id: String,
@@ -120,7 +130,10 @@ pub enum FileContent {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct File {
     pub name: String,
+    /// For display; see [`TreeEntry::path`].
     pub path: String,
+    /// The exact path bytes; see [`TreeEntry::path_bytes`].
+    pub path_bytes: Vec<u8>,
     pub kind: EntryKind,
     /// Hex hash of the blob.
     pub id: String,
@@ -143,6 +156,11 @@ pub struct LogPage {
     pub commits: Vec<CommitSummary>,
     /// Whether there are more commits after this page.
     pub has_more: bool,
+    /// Whether the walk stopped at [`crate::MAX_LOG_WALK`] commits before
+    /// it could fill the page or reach the end. `has_more` is then set too,
+    /// but later pages may well be cut short the same way; say "history is
+    /// too long to search further" rather than offering endless pages.
+    pub truncated: bool,
 }
 
 /// The README of a directory.
