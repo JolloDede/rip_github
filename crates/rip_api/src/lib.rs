@@ -16,8 +16,28 @@ pub use repo::*;
 /// Where the server nests its API router.
 pub const API_PREFIX: &str = "/api";
 
-/// `POST`: insert a commit, body is a [`NewCommit`]. Relative to [`API_PREFIX`].
+/// `POST`: record a pushed commit, body is a [`NewCommit`]. Relative to [`API_PREFIX`].
+///
+/// Only the git hooks call it, so instead of a session cookie it needs the
+/// shared secret from [`HOOK_SECRET_ENV`] as `Authorization: Bearer <secret>`.
+/// Answers `201` when the commit was stored, `200` when it already was, or an
+/// [`ApiErrorBody`]: `401 bad_hook_secret`, `404 repo_not_found`,
+/// `422 invalid_hash`, `400`/`415`/`422 invalid_body`, `503 hook_secret_unset`
+/// (the server has no secret configured, so it accepts no commits), `500 internal`.
 pub const COMMITS_ROUTE: &str = "/commits";
+
+/// Env var holding the secret the server and the git hooks share, so nobody
+/// else can post commits. Both sides must see the same value; the server
+/// refuses every commit while it is unset or empty.
+pub const HOOK_SECRET_ENV: &str = "RIP_HOOK_SECRET";
+
+/// The hook secret from [`HOOK_SECRET_ENV`], trimmed; `None` when unset or empty.
+pub fn hook_secret() -> Option<String> {
+    env::var(HOOK_SECRET_ENV)
+        .ok()
+        .map(|secret| secret.trim().to_string())
+        .filter(|secret| !secret.is_empty())
+}
 
 /// Port the server listens on when [`API_PORT_ENV`] is not set.
 pub const DEFAULT_API_PORT: u16 = 8080;

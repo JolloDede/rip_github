@@ -37,9 +37,16 @@ async fn start() -> anyhow::Result<()> {
 
     let database_url = env::var("DATABASE_URL")
         .unwrap_or_else(|_| "sqlite://data/db.sqlite?mode=rwc".to_string());
+    if rip_api::hook_secret().is_none() {
+        tracing::warn!(
+            "{} is not set: the git hooks cannot post commits",
+            rip_api::HOOK_SECRET_ENV
+        );
+    }
     let state = AppState {
         db: db::connect(&database_url).await?,
         repos_root: rip_api::repos_root(),
+        hook_secret: rip_api::hook_secret(),
     };
 
     // Volleyball-style request/response lines, see crates/rip_logger.
@@ -61,6 +68,9 @@ pub struct AppState {
     pub db: db::Db,
     /// Directory bare repositories are created under, see `rip_api::repos_root`.
     pub repos_root: PathBuf,
+    /// Secret the git hooks must send to post commits, see `rip_api::HOOK_SECRET_ENV`.
+    /// `None` refuses every commit.
+    pub hook_secret: Option<String>,
 }
 
 pub fn main() {

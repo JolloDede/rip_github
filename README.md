@@ -31,5 +31,14 @@ For every new commit the hook sends a `rip_api::NewCommit` as JSON to
 `POST /api/commits`. It finds the server at `$RIP_SERVER_URL`, or at
 `http://127.0.0.1:$API_PORT` (default port 8080) when that is not set. The
 paths and defaults are consts in `crates/rip_api`, which the server uses too.
-Until the server has that route, the push prints a `could not send commit`
-line for each commit; the push itself still succeeds.
+The route only accepts the hook when both sides share a secret: set
+`RIP_HOOK_SECRET` to the same value for the server and for the `git push` that
+runs the hook (for example `export RIP_HOOK_SECRET=$(openssl rand -hex 32)` in
+both shells). The hook sends it as `Authorization: Bearer <secret>`. Without
+it the server refuses every commit with `503`, and a wrong secret gets `401`.
+
+The server looks the repository up by `repo_path`, so the commits are only
+stored for a repository it created (through `/new` or `POST /api/repos`); for
+the `tmp/hooktest` repository above it answers `404`. Each failed commit
+prints a `could not send commit` line; the push itself still succeeds.
+Resending a commit the server already has is fine, it answers `200`.

@@ -8,7 +8,7 @@
 use std::{env, io::stdin, process::Command, time::Duration};
 
 use chrono::DateTime;
-use rip_api::{COMMITS_ROUTE, NewCommit, api_url, server_url};
+use rip_api::{COMMITS_ROUTE, HOOK_SECRET_ENV, NewCommit, api_url, hook_secret, server_url};
 use ureq::Agent;
 
 /// The sha git uses for "no commit": a new ref has it as old, a deleted ref as new.
@@ -19,6 +19,12 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn main() {
     let url = api_url(&server_url(), COMMITS_ROUTE);
+    let Some(secret) = hook_secret() else {
+        return eprintln!(
+            "rip hook: {HOOK_SECRET_ENV} is not set, so no commits were sent to the server"
+        );
+    };
+    let authorization = format!("Bearer {secret}");
     let repo_path = match env::current_dir() {
         Ok(dir) => dir.canonicalize().unwrap_or(dir).display().to_string(),
         Err(err) => return eprintln!("rip hook: cannot read the repository path: {err}"),
@@ -53,6 +59,7 @@ fn main() {
             let sent = read_commit(&hash, &repo_path, ref_name).and_then(|commit| {
                 agent
                     .post(&url)
+                    .header("Authorization", &authorization)
                     .send_json(&commit)
                     .map(|_| ())
                     .map_err(|err| err.to_string())

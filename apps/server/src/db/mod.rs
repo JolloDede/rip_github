@@ -151,17 +151,29 @@ mod tests {
             .fetch_one(&db)
         };
 
-        let repo = insert(owners[0].id, "Site", "/r/ada/Site.git").await.unwrap();
+        let repo = insert(owners[0].id, "Site", "/r/ada/Site.git")
+            .await
+            .unwrap();
         assert_eq!(repo.owner_id, Some(owners[0].id));
         assert_eq!(repo.visibility, rip_api::Visibility::Private);
         assert_eq!(repo.description, "desc");
 
         // Same owner, name differs only in case: refused.
-        assert!(insert(owners[0].id, "site", "/r/ada/site.git").await.is_err());
+        assert!(
+            insert(owners[0].id, "site", "/r/ada/site.git")
+                .await
+                .is_err()
+        );
         // Another owner may use the name.
-        insert(owners[1].id, "site", "/r/bob/site.git").await.unwrap();
+        insert(owners[1].id, "site", "/r/bob/site.git")
+            .await
+            .unwrap();
         // Two rows never share a path.
-        assert!(insert(owners[1].id, "other", "/r/bob/site.git").await.is_err());
+        assert!(
+            insert(owners[1].id, "other", "/r/bob/site.git")
+                .await
+                .is_err()
+        );
 
         // Columns added later default sensibly, and visibility is checked.
         let legacy: Repo = sqlx::query_as(
@@ -205,6 +217,142 @@ mod tests {
             .execute(&db)
             .await;
         assert!(result.is_err());
+    }
+
+    /// Version of `migrations/20261221000001_commit_per_repo.*.sql`.
+    const COMMIT_PER_REPO: i64 = 20261221000001;
+
+    #[tokio::test]
+    async fn commit_per_repo_migration_keeps_existing_links() {
+        let db = test_db().await;
+        // Back to the schema where a commit was keyed by its hash alone.
+        MIGRATOR.undo(&db, COMMIT_PER_REPO - 1).await.unwrap();
+        let now = Utc::now();
+        let script = r#"
+            INSERT INTO "user" (id, username, e_mail, created_at, role) VALUES (1, 'ada', 'ada@example.com', ?1, 'user');
+            INSERT INTO repo (id, name, path, created_at) VALUES (1, 'a', '/r/a.git', ?1), (2, 'b', '/r/b.git', ?1);
+            INSERT INTO commit_meta (hash_id, author, message, timestamp, refs, repo_id)
+                VALUES ('c1', 'Ada', 'one', ?1, 'refs/heads/main', 1), ('c2', 'Ada', 'two', ?1, NULL, 1);
+            INSERT INTO tag (id, name) VALUES (1, 'v1');
+            INSERT INTO commit_tag (tag_id, commit_hash_id) VALUES (1, 'c2');
+            INSERT INTO issue (id, title, description, status, priority, created_at, updated_at, reporter_id, repo_id)
+                VALUES (1, 't', 'd', 'open', 'low', ?1, ?1, 1, 1);
+            INSERT INTO commit_issue (issue_id, commit_hash_id, relation_type) VALUES (1, 'c1', 'fixes');
+            INSERT INTO issue_event (id, issue_id, event_type, created_at, commit_hash_id)
+                VALUES (7, 1, 'referenced', ?1, 'c1'), (8, 1, 'opened', ?1, NULL);
+        "#;
+        for statement in script.split(';').filter(|s| !s.trim().is_empty()) {
+            sqlx::query(statement).bind(now).execute(&db).await.unwrap();
+        }
+
+        MIGRATOR.run(&db).await.unwrap();
+
+        let commits: Vec<CommitMeta> = sqlx::query_as("SELECT * FROM commit_meta ORDER BY hash_id")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+        assert_eq!(commits.len(), 2);
+        let (c1, c2) = (&commits[0], &commits[1]);
+        assert_eq!(
+            (c1.hash_id.as_str(), c1.refs.as_deref()),
+            ("c1", Some("refs/heads/main"))
+        );
+
+        let tags: Vec<CommitTag> = sqlx::query_as("SELECT * FROM commit_tag")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+        assert_eq!(
+            tags,
+            vec![CommitTag {
+                tag_id: 1,
+                commit_id: c2.id
+            }]
+        );
+        let links: Vec<CommitIssue> = sqlx::query_as("SELECT * FROM commit_issue")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(
+            (links[0].commit_id, links[0].relation_type.as_str()),
+            (c1.id, "fixes")
+        );
+        let events: Vec<IssueEvent> = sqlx::query_as("SELECT * FROM issue_event ORDER BY id")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .map(|e| (e.id, e.commit_id))
+                .collect::<Vec<_>>(),
+            vec![(7, Some(c1.id)), (8, None)]
+        );
+
+        // The same hash can now be stored for another repository, but not twice for one.
+        let insert = |repo_id: i64| {
+            sqlx::query("INSERT INTO commit_meta (hash_id, author, message, timestamp, repo_id) VALUES ('c1', 'Ada', 'one', ?, ?)")
+                .bind(now)
+                .bind(repo_id)
+                .execute(&db)
+        };
+        insert(2).await.unwrap();
+        assert!(insert(1).await.is_err());
+
+        // The renamed tables still enforce their foreign keys: deleting a
+        // commit cascades to its tag and issue links and clears the event.
+        sqlx::query("DELETE FROM commit_meta WHERE id IN (?, ?)")
+            .bind(c1.id)
+            .bind(c2.id)
+            .execute(&db)
+            .await
+            .unwrap();
+        let (tags, links): (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM commit_tag), (SELECT COUNT(*) FROM commit_issue)",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!((tags, links), (0, 0));
+        let (event_commit,): (Option<i64>,) =
+            sqlx::query_as("SELECT commit_id FROM issue_event WHERE id = 7")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(event_commit, None);
+        let bad = sqlx::query("INSERT INTO commit_tag (tag_id, commit_id) VALUES (1, 999)")
+            .execute(&db)
+            .await;
+        assert!(bad.is_err());
+    }
+
+    #[tokio::test]
+    async fn commit_per_repo_migration_reverts_to_one_row_per_hash() {
+        let db = test_db().await;
+        let now = Utc::now();
+        sqlx::query("INSERT INTO repo (id, name, path, created_at) VALUES (1, 'a', '/r/a.git', ?1), (2, 'b', '/r/b.git', ?1)")
+            .bind(now)
+            .execute(&db)
+            .await
+            .unwrap();
+        for repo_id in [1, 2] {
+            sqlx::query("INSERT INTO commit_meta (hash_id, author, message, timestamp, repo_id) VALUES ('c1', 'Ada', 'one', ?, ?)")
+                .bind(now)
+                .bind(repo_id)
+                .execute(&db)
+                .await
+                .unwrap();
+        }
+
+        MIGRATOR.undo(&db, COMMIT_PER_REPO - 1).await.unwrap();
+
+        // The row stored first wins.
+        let rows: Vec<(String, i64)> = sqlx::query_as("SELECT hash_id, repo_id FROM commit_meta")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+        assert_eq!(rows, vec![("c1".to_string(), 1)]);
     }
 
     #[tokio::test]
