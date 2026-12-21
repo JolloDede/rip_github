@@ -5,6 +5,7 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 mod api;
 pub mod access;
+mod git_http;
 mod password;
 pub mod db;
 pub mod repos;
