@@ -27,6 +27,16 @@ pub const REPOS_ROUTE: &str = "/repos";
 /// `application/x-www-form-urlencoded` [`CreateRepoRequest`]. Not under the API prefix.
 pub const NEW_REPO_PAGE: &str = "/new";
 
+/// Axum route pattern of a user's profile page, which lists their
+/// repositories; see [`user_page`] for a concrete path. Usernames that would
+/// clash with other top-level pages are reserved at registration.
+pub const USER_PAGE_ROUTE: &str = "/{owner}";
+
+/// Path of `username`'s profile page.
+pub fn user_page(username: &str) -> String {
+    format!("/{username}")
+}
+
 /// Axum route pattern of a repository's page; see [`repo_page`] for a concrete path.
 pub const REPO_PAGE_ROUTE: &str = "/{owner}/{repo}";
 
