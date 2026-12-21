@@ -28,7 +28,7 @@ time = "0.3"
 axum-extra = { version = "0.12", features = ["cookie"] }
 # SSH server for git. `ring` instead of the default aws-lc-rs backend, which
 # needs cmake to build.
-russh = { version = "0.66.2", default-features = false, features = ["ring", "cipher-aes-ctr", "cipher-aes-gcm", "kex-ecdh", "key-ecdsa", "key-rsa", "hash-sha1"] }
+russh = { version = "0.66.2", default-features = false, features = ["ring", "cipher-aes-ctr", "cipher-aes-gcm", "kex-ecdh", "kex-sntrup", "key-ecdsa", "key-rsa", "hash-sha1"] }
 
 [dev-dependencies]
 serde_json = "1.0"
