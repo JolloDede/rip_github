@@ -163,6 +163,30 @@ pub struct LogPage {
     pub truncated: bool,
 }
 
+/// What [`crate::Repo::split_rev_path`] found at the start of a URL.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RefKind {
+    Branch,
+    Tag,
+    /// A full commit hash: a detached view.
+    Commit,
+}
+
+/// A URL's `{ref}/{path}`, split by [`crate::Repo::split_rev_path`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RevPath {
+    /// The name as written in the URL, such as `feature/login`, or the hash.
+    pub name: String,
+    /// What to pass as `rev` to the other calls: the full ref name, such as
+    /// `refs/heads/feature/login`, or the hash.
+    pub rev: String,
+    pub kind: RefKind,
+    /// Full hash of the commit it leads to.
+    pub commit: String,
+    /// The rest of the URL, without leading or trailing `/`; `""` for the root.
+    pub path: Vec<u8>,
+}
+
 /// The README of a directory.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Readme {

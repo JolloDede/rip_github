@@ -333,3 +333,68 @@ fn odd_repositories() {
     // A symlinked README is not shown as the README.
     assert_eq!(repo.readme("main", "").unwrap(), None);
 }
+
+#[test]
+fn split_rev_path() {
+    use rip_browse::RefKind;
+
+    let tmp = TempDir::new().unwrap();
+    let work = tmp.path().join("work");
+    fs::create_dir_all(work.join("src")).unwrap();
+    git(&work, &["init", "-q", "-b", "main"]);
+    fs::write(work.join("src/lib.rs"), "one\n").unwrap();
+    commit(&work, "2026-01-01T10:00:00+00:00", "c1");
+    git(&work, &["tag", "feature"]); // clashes with the branch feature/login below
+    git(&work, &["tag", "v1.0"]);
+    let tree = git(&work, &["rev-parse", "HEAD^{tree}"]);
+    git(&work, &["tag", "tree-tag", &tree]); // leads to a tree, not a commit
+    let c1 = git(&work, &["rev-parse", "HEAD"]);
+    fs::write(work.join("src/lib.rs"), "two\n").unwrap();
+    commit(&work, "2026-01-02T10:00:00+00:00", "c2");
+    git(&work, &["branch", "feature/login"]);
+    let c2 = git(&work, &["rev-parse", "HEAD"]);
+    git(&work, &["tag", "main", &c1]); // same name as the branch, at the old commit
+
+    let root = tmp.path().join("repos");
+    fs::create_dir_all(root.join("ada")).unwrap();
+    git(tmp.path(), &["clone", "-q", "--bare", "work", "repos/ada/split.git"]);
+    let bare = root.join("ada/split.git");
+    git(&work, &["push", "-q", bare.to_str().unwrap(), "--all"]);
+    git(&work, &["push", "-q", bare.to_str().unwrap(), "--tags"]);
+    let repo = Browser::new(&root).open("ada", "split").unwrap();
+
+    let split = |rest: &str| {
+        repo.split_rev_path(rest)
+            .unwrap()
+            .map(|at| (at.name, at.kind, String::from_utf8(at.path).unwrap()))
+    };
+    let at = |name: &str, kind, path: &str| Some((name.to_owned(), kind, path.to_owned()));
+
+    assert_eq!(split("main"), at("main", RefKind::Branch, ""));
+    assert_eq!(split("/main/src/lib.rs/"), at("main", RefKind::Branch, "src/lib.rs"));
+    // The longest name wins, so the branch `feature/login` beats the tag `feature`.
+    assert_eq!(split("feature/login/src/lib.rs"), at("feature/login", RefKind::Branch, "src/lib.rs"));
+    assert_eq!(split("feature/src"), at("feature", RefKind::Tag, "src"));
+    assert_eq!(split("v1.0/src"), at("v1.0", RefKind::Tag, "src"));
+    // A prefix of a name is not that name.
+    assert_eq!(split("mainline/src"), None);
+    assert_eq!(split("feature/log"), at("feature", RefKind::Tag, "log"));
+    // A tag of a tree cannot be browsed.
+    assert_eq!(split("tree-tag"), None);
+
+    // The branch wins over the tag of the same name, and `rev` says which one it is.
+    let main = repo.split_rev_path("main/src/lib.rs").unwrap().unwrap();
+    assert_eq!(main.rev, "refs/heads/main");
+    assert_eq!(main.commit, c2);
+    assert_eq!(repo.file(&main.rev, &main.path).unwrap().text(), Some("two\n"));
+    let feature = repo.split_rev_path("feature").unwrap().unwrap();
+    assert_eq!((feature.rev.as_str(), feature.commit.as_str()), ("refs/tags/feature", c1.as_str()));
+
+    // A full hash, but no abbreviations, suffixes or other rev-parse syntax.
+    let hashed = repo.split_rev_path(format!("{c1}/src/lib.rs")).unwrap().unwrap();
+    assert_eq!((hashed.kind, hashed.rev.as_str(), hashed.path.as_slice()), (RefKind::Commit, c1.as_str(), &b"src/lib.rs"[..]));
+    for rest in [&c1[..7], &format!("{c1}x"), "main~1", "main^", "HEAD", "@{-1}", ":/c1", "-n", "", "/", "../main"] {
+        assert_eq!(split(rest), None, "{rest:?}");
+    }
+    assert_eq!(split(&"0".repeat(40)), None); // a hash of nothing
+}
