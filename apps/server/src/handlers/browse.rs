@@ -35,7 +35,8 @@ use axum::{
 };
 use rip_api::{REPO_PAGE_ROUTE, repo_page};
 use rip_browse::{
-    Branch, CommitSummary, EntryKind, Error as BrowseError, File, FileContent, Repo, Tag, TreeEntry,
+    Branch, CommitSummary, EntryKind, Error as BrowseError, File, FileContent, RefKind, Repo, Tag,
+    TreeEntry,
 };
 use rip_templating::{Raw, Render, html};
 use serde::Deserialize;
@@ -94,7 +95,7 @@ async fn tree(
 ) -> Response {
     browse(state, user, owner, name, move |cx| {
         let (at, path) = cx.resolve(&rest)?;
-        tree_page(cx, &at, path)
+        tree_page(cx, &at, &path)
     })
     .await
 }
@@ -115,7 +116,7 @@ async fn blob(
     let plain = query.plain.is_some_and(|v| v != "0");
     browse(state, user, owner, name, move |cx| {
         let (at, path) = cx.resolve(&rest)?;
-        blob_page(cx, &at, path, plain)
+        blob_page(cx, &at, &path, plain)
     })
     .await
 }
@@ -127,7 +128,7 @@ async fn raw(
 ) -> Response {
     browse(state, user, owner, name, move |cx| {
         let (at, path) = cx.resolve(&rest)?;
-        raw_file(cx, &at, path)
+        raw_file(cx, &at, &path)
     })
     .await
 }
@@ -161,7 +162,7 @@ async fn commits(
 ) -> Response {
     browse(state, user, owner, name, move |cx| {
         let (at, path) = cx.resolve(&rest)?;
-        commits_page(cx, &at, path, query.page)
+        commits_page(cx, &at, &path, query.page)
     })
     .await
 }
@@ -362,25 +363,15 @@ impl Cx {
         }))
     }
 
-    /// Splits `{ref}/{path}` from a URL; see the module docs.
-    fn resolve<'r>(&self, rest: &'r [u8]) -> Result<(At, &'r [u8]), PageError> {
-        let rest = trim_slashes(rest);
-        let refs = self.refs()?;
-        let (at, path) = split_ref(&refs, rest).ok_or(PageError::NotFound)?;
-        let at = match at {
-            Some(at) => at,
-            None => {
-                // A full hash: the crate checks it names a commit.
-                let rev = String::from_utf8_lossy(&rest[..40]).into_owned();
-                let commit = self.repo.commit_id(&rev)?;
-                At {
-                    rev,
-                    commit,
-                    detached: true,
-                }
-            }
+    /// Splits `{ref}/{path}` from a URL with [`Repo::split_rev_path`]; see the module docs.
+    fn resolve(&self, rest: &[u8]) -> Result<(At, Vec<u8>), PageError> {
+        let found = self.repo.split_rev_path(rest)?.ok_or(PageError::NotFound)?;
+        let at = At {
+            detached: found.kind == RefKind::Commit,
+            rev: found.name,
+            commit: found.commit,
         };
-        Ok((at, path))
+        Ok((at, found.path))
     }
 
     fn base(&self) -> String {
@@ -408,46 +399,8 @@ impl Cx {
     }
 }
 
-/// The branch or tag `rest` starts with, and the path after it. Branches win
-/// over tags of the same name, longer names over shorter ones. `Some((None, path))`
-/// when `rest` starts with a 40-digit hex hash instead; `None` when it fits nothing.
-fn split_ref<'r>(refs: &Refs, rest: &'r [u8]) -> Option<(Option<At>, &'r [u8])> {
-    let names = refs
-        .branches
-        .iter()
-        .map(|b| (&b.name, &b.commit.id))
-        .chain(refs.tags.iter().map(|t| (&t.name, &t.commit.id)));
-    let mut best: Option<(&String, &String)> = None;
-    for (name, commit) in names {
-        let fits = match rest.strip_prefix(name.as_bytes()) {
-            Some(after) => after.is_empty() || after[0] == b'/',
-            None => false,
-        };
-        if fits && best.is_none_or(|(best, _)| name.len() > best.len()) {
-            best = Some((name, commit));
-        }
-    }
-    if let Some((name, commit)) = best {
-        let at = At {
-            rev: name.clone(),
-            commit: commit.clone(),
-            detached: false,
-        };
-        return Some((Some(at), trim_slashes(&rest[name.len()..])));
-    }
-
-    let hash = rest.get(..40)?;
-    let after = &rest[40..];
-    (is_hex(hash) && (after.is_empty() || after[0] == b'/')).then(|| (None, trim_slashes(after)))
-}
-
 fn is_hex(text: impl AsRef<[u8]>) -> bool {
     text.as_ref().iter().all(u8::is_ascii_hexdigit)
-}
-
-fn trim_slashes(path: &[u8]) -> &[u8] {
-    let start = path.iter().position(|b| *b != b'/').unwrap_or(path.len());
-    &path[start..]
 }
 
 /// Decodes `%XX` escapes to bytes; anything malformed is kept as it is.
@@ -913,7 +866,10 @@ fn repo_header(cx: &Cx, tab: Tab) -> impl Render + '_ {
 /// bare repository's folder on the server: it works from the server's own
 /// machine, or over SSH as `host:path`.
 fn empty_repo_markup(cx: &Cx) -> impl Render + '_ {
-    let is_owner = cx.user.as_ref().is_some_and(|user| Some(user.id) == cx.owner_id);
+    let is_owner = cx
+        .user
+        .as_ref()
+        .is_some_and(|user| Some(user.id) == cx.owner_id);
     let remote = shell_quote(&cx.disk_path);
     let new_repo = format!(
         "echo \"# {name}\" >> README.md\n\
@@ -925,7 +881,8 @@ fn empty_repo_markup(cx: &Cx) -> impl Render + '_ {
          git push -u origin main",
         name = cx.name,
     );
-    let existing = format!("git remote add origin {remote}\ngit branch -M main\ngit push -u origin main");
+    let existing =
+        format!("git remote add origin {remote}\ngit branch -M main\ngit push -u origin main");
     html! {
         if is_owner {
             section {
@@ -1010,8 +967,14 @@ const COPY_SCRIPT: &str = "document.querySelectorAll('[data-copy]').forEach(func
 /// otherwise in single quotes.
 fn shell_quote(text: &str) -> String {
     let safe = !text.is_empty()
-        && text.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._-+:@%,=".contains(&b));
-    if safe { text.to_owned() } else { format!("'{}'", text.replace('\'', "'\\''")) }
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"/._-+:@%,=".contains(&b));
+    if safe {
+        text.to_owned()
+    } else {
+        format!("'{}'", text.replace('\'', "'\\''"))
+    }
 }
 
 /// The branch and tag dropdown. Each entry links to the same `kind` of page
@@ -1377,93 +1340,6 @@ const ICON_CODE: &str = r#"<svg class="inline size-4" viewBox="0 0 16 16" fill="
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{FixedOffset, TimeZone};
-    use rip_browse::Signature;
-
-    fn summary(id: &str) -> CommitSummary {
-        CommitSummary {
-            id: id.into(),
-            short_id: id[..7].into(),
-            summary: "s".into(),
-            author: Signature {
-                name: "a".into(),
-                email: "a@b".into(),
-                time: FixedOffset::east_opt(0)
-                    .unwrap()
-                    .with_ymd_and_hms(2026, 1, 1, 0, 0, 0)
-                    .unwrap(),
-            },
-        }
-    }
-
-    fn refs(branches: &[&str], tags: &[&str]) -> Refs {
-        Refs {
-            branches: branches
-                .iter()
-                .map(|name| Branch {
-                    name: (*name).into(),
-                    full_name: format!("refs/heads/{name}"),
-                    is_head: false,
-                    commit: summary(&format!("{:b<40}", "b")),
-                })
-                .collect(),
-            tags: tags
-                .iter()
-                .map(|name| Tag {
-                    name: (*name).into(),
-                    full_name: format!("refs/tags/{name}"),
-                    message: None,
-                    commit: summary(&format!("{:t<40}", "t")),
-                })
-                .collect(),
-        }
-    }
-
-    fn split<'r>(refs: &Refs, rest: &'r str) -> Option<(Option<String>, &'r str)> {
-        split_ref(refs, rest.as_bytes())
-            .map(|(at, path)| (at.map(|at| at.rev), std::str::from_utf8(path).unwrap()))
-    }
-
-    #[test]
-    fn refs_with_slashes_are_matched_longest_first() {
-        let refs = refs(&["main", "feature/login", "feature"], &["v1.0", "main"]);
-        assert_eq!(split(&refs, "main"), Some((Some("main".into()), "")));
-        assert_eq!(
-            split(&refs, "main/src/lib.rs"),
-            Some((Some("main".into()), "src/lib.rs"))
-        );
-        assert_eq!(
-            split(&refs, "feature/login/src/lib.rs"),
-            Some((Some("feature/login".into()), "src/lib.rs"))
-        );
-        assert_eq!(
-            split(&refs, "feature/other.rs"),
-            Some((Some("feature".into()), "other.rs"))
-        );
-        assert_eq!(
-            split(&refs, "v1.0/README.md"),
-            Some((Some("v1.0".into()), "README.md"))
-        );
-        // A prefix of a name is not that name.
-        assert_eq!(split(&refs, "mainline/x"), None);
-        // The branch wins over the tag of the same name.
-        let at = split_ref(&refs, b"main").unwrap().0.unwrap();
-        assert!(at.commit.starts_with('b'));
-    }
-
-    #[test]
-    fn only_full_hashes_and_known_refs_are_accepted() {
-        let refs = refs(&["main"], &[]);
-        let hash = "0123456789abcdef0123456789abcdef01234567";
-        assert_eq!(split(&refs, hash), Some((None, "")));
-        assert_eq!(split(&refs, &format!("{hash}/src")), Some((None, "src")));
-        for rest in [
-            "HEAD", "HEAD~1", "main~1", "main^", "0123456", "@{-1}", ":/fix", "-n",
-        ] {
-            assert_eq!(split(&refs, rest), None, "{rest}");
-        }
-        assert_eq!(split(&refs, &format!("{hash}x")), None);
-    }
 
     #[test]
     fn urls_are_encoded() {
@@ -1478,7 +1354,10 @@ mod tests {
     #[test]
     fn helpers() {
         assert_eq!(shell_quote("/srv/git/a.git"), "/srv/git/a.git");
-        assert_eq!(shell_quote("/my repos/it's.git"), "'/my repos/it'\\''s.git'");
+        assert_eq!(
+            shell_quote("/my repos/it's.git"),
+            "'/my repos/it'\\''s.git'"
+        );
         assert_eq!(parent_dir(b""), None);
         assert_eq!(parent_dir(b"a"), Some(&b""[..]));
         assert_eq!(parent_dir(b"a/b/c"), Some(&b"a/b"[..]));
@@ -1840,7 +1719,10 @@ mod page_tests {
         let (status, body) = get(&s.app, "/ada/empty").await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert!(body.contains("This repository is empty."));
-        assert!(!body.contains("git push"), "only the owner sees push commands");
+        assert!(
+            !body.contains("git push"),
+            "only the owner sees push commands"
+        );
 
         let (status, body, _) = get_as(&s.app, "/ada/empty", Some(&s.ada_cookie)).await;
         assert_eq!(status, StatusCode::OK);
