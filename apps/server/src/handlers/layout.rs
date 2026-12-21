@@ -1,6 +1,7 @@
-use rip_templating::{DOCTYPE, Raw, Render, html};
+use rip_templating::{DOCTYPE, Markup, Raw, Render, html};
 
-use super::style;
+use super::{auth::LOGOUT, style};
+use crate::db::models::User;
 
 /// Where the Tailwind build (`just css`) is served, see `handlers::stylesheet`.
 pub const STYLESHEET: &str = "/assets/app.css";
@@ -10,8 +11,25 @@ pub const STYLESHEET: &str = "/assets/app.css";
 const THEME_SCRIPT: &str = "document.documentElement.classList.toggle('dark', \
     window.matchMedia('(prefers-color-scheme: dark)').matches);";
 
-/// The page shell every full page is rendered into: `html_layout { h1 { "Hi" } }`.
-pub fn html_layout(children: impl Render) -> impl Render {
+/// The nav dropdowns are `<details>` elements, so they open without JS. This
+/// only closes an open one on a click outside it, on Escape, or when another
+/// one opens.
+const DROPDOWN_SCRIPT: &str = "(function(){\
+    var menus=function(){return document.querySelectorAll('details[data-dropdown]')};\
+    document.addEventListener('click',function(e){menus().forEach(function(d){\
+    if(d.open&&!d.contains(e.target))d.open=false;});});\
+    document.addEventListener('keydown',function(e){if(e.key==='Escape')menus().forEach(function(d){\
+    if(d.open){d.open=false;d.querySelector('summary').focus();}});});\
+    menus().forEach(function(d){d.addEventListener('toggle',function(){if(d.open)menus().forEach(function(o){\
+    if(o!==d)o.open=false;});});});})();";
+
+/// The page shell every full page is rendered into, with the navigation bar
+/// for `user` (`None` for an anonymous visitor) on top:
+/// `{page(Some(&user), html! { h1 { "Hi" } })}`.
+pub fn page<'a>(
+    user: Option<&'a User>,
+    children: impl Render + 'a,
+) -> Markup<impl Fn(&mut String) + 'a> {
     html! {
         {DOCTYPE}
         html {
@@ -24,11 +42,121 @@ pub fn html_layout(children: impl Render) -> impl Render {
             }
             body {
                 class: style::BODY,
+                {navbar(user)}
                 main {
                     class: style::MAIN,
                     {children}
                 }
+                script { {Raw(DROPDOWN_SCRIPT)} }
             }
         }
+    }
+}
+
+/// The bar across the top: the site name on the left; for a signed-in user a
+/// "+" menu (New repository) and a menu under their name (Sign out) on the
+/// right, otherwise links to sign in or register.
+fn navbar(user: Option<&User>) -> impl Render + '_ {
+    html! {
+        header {
+            class: style::NAV,
+            nav {
+                class: style::NAV_INNER,
+                aria_label: "Main",
+                a { class: style::NAV_BRAND, href: "/", "rip_git" }
+                div {
+                    class: "flex items-center gap-2",
+                    if let Some(user) = user {
+                        details {
+                            class: style::DROPDOWN,
+                            data_dropdown: true,
+                            summary {
+                                class: style::NAV_BUTTON,
+                                aria_label: "Create new",
+                                title: "Create new",
+                                span { class: "text-lg leading-none", aria_hidden: "true", "+" }
+                                span { class: style::CARET, aria_hidden: "true", "▾" }
+                            }
+                            div {
+                                class: style::DROPDOWN_MENU,
+                                a {
+                                    class: style::DROPDOWN_ITEM,
+                                    href: rip_api::NEW_REPO_PAGE,
+                                    "New repository"
+                                }
+                            }
+                        }
+                        details {
+                            class: style::DROPDOWN,
+                            data_dropdown: true,
+                            summary {
+                                class: style::NAV_BUTTON,
+                                span { class: "max-w-40 truncate", {user.username.as_str()} }
+                                span { class: style::CARET, aria_hidden: "true", "▾" }
+                            }
+                            div {
+                                class: style::DROPDOWN_MENU,
+                                p {
+                                    class: style::DROPDOWN_HEADER,
+                                    "Signed in as "
+                                    strong { class: "text-ink", {user.username.as_str()} }
+                                }
+                                form {
+                                    method: "post",
+                                    action: LOGOUT,
+                                    button {
+                                        class: style::DROPDOWN_ITEM,
+                                        r#type: "submit",
+                                        "Sign out"
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        a { class: style::NAV_LINK, href: "/login", "Sign in" }
+                        a { class: style::BUTTON, href: "/register", "Sign up" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Utc;
+
+    fn user() -> User {
+        User {
+            id: 1,
+            username: "dede".into(),
+            e_mail: "dede@example.com".into(),
+            created_at: Utc::now(),
+            last_login: None,
+            role: "user".into(),
+            password_hash: None,
+        }
+    }
+
+    #[test]
+    fn signed_in_nav_has_new_repo_and_sign_out_menus() {
+        let user = user();
+        let html = page(Some(&user), "body").render();
+        assert!(html.contains("<nav"));
+        assert!(html.contains(&format!("href=\"{}\"", rip_api::NEW_REPO_PAGE)));
+        assert!(html.contains("New repository"));
+        assert!(html.contains("dede"));
+        assert!(html.contains(&format!("action=\"{LOGOUT}\"")));
+        assert!(!html.contains("href=\"/login\""));
+    }
+
+    #[test]
+    fn anonymous_nav_links_to_sign_in() {
+        let html = page(None, "body").render();
+        assert!(html.contains("href=\"/login\""));
+        assert!(html.contains("href=\"/register\""));
+        assert!(!html.contains("New repository"));
+        assert!(!html.contains(LOGOUT));
     }
 }

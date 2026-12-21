@@ -28,7 +28,7 @@ use rip_templating::{Render, html};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use super::{layout::html_layout, style};
+use super::{layout::page, style};
 use crate::{
     AppState,
     db::{self, auth::CreateUserError, models::User},
@@ -41,7 +41,7 @@ const SESSION_DAYS: i64 = 30;
 const HOME: &str = "/";
 const LOGIN: &str = "/login";
 const REGISTER: &str = "/register";
-const LOGOUT: &str = "/logout";
+pub(super) const LOGOUT: &str = "/logout";
 
 const USERNAME_MAX: usize = 39;
 const PASSWORD_MIN: usize = 8;
@@ -150,17 +150,15 @@ async fn login(
 }
 
 fn login_page_markup<'a>(form: &'a LoginForm, error: Option<&'a str>) -> impl IntoResponse + 'a {
-    html! {
-        html_layout {
-            h1 { class: style::H1, "Sign in" }
-            {login_form(form, error)}
-            p {
-                class: style::MUTED,
-                "New here? "
-                a { class: style::LINK, href: "/register", "Create an account" }
-            }
+    page(None, html! {
+        h1 { class: style::H1, "Sign in" }
+        {login_form(form, error)}
+        p {
+            class: style::MUTED,
+            "New here? "
+            a { class: style::LINK, href: "/register", "Create an account" }
         }
-    }
+    })
 }
 
 fn login_form<'a>(form: &'a LoginForm, error: Option<&'a str>) -> impl Render + 'a {
@@ -323,17 +321,15 @@ fn register_page_markup<'a>(
     form: &'a RegisterForm,
     error: Option<&'a str>,
 ) -> impl IntoResponse + 'a {
-    html! {
-        html_layout {
-            h1 { class: style::H1, "Create an account" }
-            {register_form(form, error)}
-            p {
-                class: style::MUTED,
-                "Already have an account? "
-                a { class: style::LINK, href: "/login", "Sign in" }
-            }
+    page(None, html! {
+        h1 { class: style::H1, "Create an account" }
+        {register_form(form, error)}
+        p {
+            class: style::MUTED,
+            "Already have an account? "
+            a { class: style::LINK, href: "/login", "Sign in" }
         }
-    }
+    })
 }
 
 fn register_form<'a>(form: &'a RegisterForm, error: Option<&'a str>) -> impl Render + 'a {
