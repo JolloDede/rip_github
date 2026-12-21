@@ -54,6 +54,39 @@ pub fn api_port() -> String {
     env::var(API_PORT_ENV).unwrap_or_else(|_| DEFAULT_API_PORT.to_string())
 }
 
+/// Port the git SSH server listens on when [`SSH_PORT_ENV`] is not set.
+pub const DEFAULT_SSH_PORT: u16 = 2222;
+
+/// Env var holding the port the git SSH server listens on. Set it to an empty
+/// string to turn SSH off.
+pub const SSH_PORT_ENV: &str = "RIP_SSH_PORT";
+
+/// The port the git SSH server should listen on, from [`SSH_PORT_ENV`] or
+/// [`DEFAULT_SSH_PORT`]; `None` when the variable is set but empty, which
+/// turns SSH off.
+pub fn ssh_port() -> Option<String> {
+    match env::var(SSH_PORT_ENV) {
+        Ok(port) if port.trim().is_empty() => None,
+        Ok(port) => Some(port.trim().to_string()),
+        Err(_) => Some(DEFAULT_SSH_PORT.to_string()),
+    }
+}
+
+/// Env var holding the path of the SSH server's private host key.
+pub const SSH_HOST_KEY_ENV: &str = "RIP_SSH_HOST_KEY";
+
+/// Used when [`SSH_HOST_KEY_ENV`] is not set, relative to the server's working
+/// directory. The server generates an ed25519 key there on first start.
+pub const DEFAULT_SSH_HOST_KEY: &str = "data/ssh_host_ed25519_key";
+
+/// The host key path from [`SSH_HOST_KEY_ENV`] or [`DEFAULT_SSH_HOST_KEY`].
+pub fn ssh_host_key_path() -> std::path::PathBuf {
+    env::var_os(SSH_HOST_KEY_ENV)
+        .filter(|path| !path.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(DEFAULT_SSH_HOST_KEY))
+}
+
 /// The server's base URL, without a trailing slash, as a hook should reach it.
 pub fn server_url() -> String {
     env::var(SERVER_URL_ENV)
