@@ -9,11 +9,6 @@
 //! carry `hx-post`: once htmx is loaded on the page, a failed submit swaps in
 //! just the form with its error, and a successful one redirects via `HX-Redirect`.
 
-use std::sync::LazyLock;
-
-use argon2::{
-    Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString,
-};
 use axum::{
     Form, Router,
     extract::{FromRequestParts, OptionalFromRequestParts, State},
@@ -32,6 +27,7 @@ use super::{layout::page, style};
 use crate::{
     AppState,
     db::{self, auth::CreateUserError, models::User},
+    password,
 };
 
 pub const SESSION_COOKIE: &str = "rip_session";
@@ -122,22 +118,13 @@ async fn login(
     jar: CookieJar,
     Form(form): Form<LoginForm>,
 ) -> Result<Response, Response> {
-    let login = form.login.trim();
-    let user = db::auth::user_by_login(&state.db, login)
+    // Unknown users and wrong passwords look the same, see `check_login`.
+    let user = password::check_login(&state.db, form.login.trim(), &form.password)
         .await
         .map_err(internal_error)?;
 
-    // Users without a password (OAuth-only) and unknown users take the same
-    // path, and still pay for one hash check, so the response does not tell
-    // an attacker which usernames exist.
-    let stored_hash = user
-        .as_ref()
-        .and_then(|user| user.password_hash.clone())
-        .unwrap_or_else(|| DUMMY_HASH.clone());
-    let password_ok = verify_password(form.password.clone(), stored_hash).await?;
-
     match user {
-        Some(user) if password_ok && user.password_hash.is_some() => {
+        Some(user) => {
             let jar = start_session(&state, jar, &user).await?;
             Ok((jar, redirect(&headers, HOME)).into_response())
         }
@@ -236,7 +223,9 @@ async fn register(
     let error = match validate_registration(&form) {
         Err(message) => Some(message.to_string()),
         Ok(()) => {
-            let hash = hash_password(form.password.clone()).await?;
+            let hash = password::hash(form.password.clone())
+                .await
+                .map_err(internal_error)?;
             match db::auth::create_password_user(
                 &state.db,
                 &form.username,
@@ -492,43 +481,13 @@ async fn start_session(state: &AppState, jar: CookieJar, user: &User) -> Result<
     Ok(jar.add(cookie))
 }
 
-fn hash_token(token: &str) -> String {
+/// The SHA-256 hex of a session cookie or an access token, which is all the
+/// database stores.
+pub(crate) fn hash_token(token: &str) -> String {
     hex::encode(Sha256::digest(token.as_bytes()))
 }
 
-/// Argon2 is slow on purpose, so it runs on the blocking thread pool.
-async fn hash_password(password: String) -> Result<String, Response> {
-    tokio::task::spawn_blocking(move || {
-        let salt = SaltString::generate(&mut OsRng);
-        Argon2::default()
-            .hash_password(password.as_bytes(), &salt)
-            .map(|hash| hash.to_string())
-    })
-    .await
-    .map_err(internal_error)?
-    .map_err(internal_error)
-}
-
-async fn verify_password(password: String, hash: String) -> Result<bool, Response> {
-    tokio::task::spawn_blocking(move || {
-        PasswordHash::new(&hash)
-            .and_then(|hash| Argon2::default().verify_password(password.as_bytes(), &hash))
-            .is_ok()
-    })
-    .await
-    .map_err(internal_error)
-}
-
-/// Checked against when a login names no user, so that case takes as long as a wrong password.
-static DUMMY_HASH: LazyLock<String> = LazyLock::new(|| {
-    let salt = SaltString::generate(&mut OsRng);
-    Argon2::default()
-        .hash_password(b"not a real password", &salt)
-        .expect("hashing a constant cannot fail")
-        .to_string()
-});
-
-fn internal_error(err: impl std::fmt::Display) -> Response {
+pub(super) fn internal_error(err: impl std::fmt::Display) -> Response {
     tracing::error!("auth: {err}");
     (StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong").into_response()
 }
