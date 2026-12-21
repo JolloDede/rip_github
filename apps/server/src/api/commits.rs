@@ -120,19 +120,22 @@ enum Stored {
     UnknownRepo,
 }
 
-/// Inserts the commit into `commit_meta`, linked to its repository and to an
-/// `author` row (found by e-mail, or created and tied to the user with that e-mail).
+/// Inserts the commit into `commit_meta` for the repository found by its path,
+/// linked to an `author` row (found by e-mail, or created and tied to the user
+/// with that e-mail). Every repository that has the commit gets its own row.
 async fn store_commit(db: &Db, commit: &NewCommit) -> anyhow::Result<Stored> {
     let Some(repo_id) = repo_id_by_path(db, &commit.repo_path).await? else {
         return Ok(Stored::UnknownRepo);
     };
 
     let mut tx = db.begin().await?;
-    let (exists,): (bool,) =
-        sqlx::query_as("SELECT EXISTS (SELECT 1 FROM commit_meta WHERE hash_id = ?)")
-            .bind(&commit.hash_id)
-            .fetch_one(&mut *tx)
-            .await?;
+    let (exists,): (bool,) = sqlx::query_as(
+        "SELECT EXISTS (SELECT 1 FROM commit_meta WHERE repo_id = ? AND hash_id = ?)",
+    )
+    .bind(repo_id)
+    .bind(&commit.hash_id)
+    .fetch_one(&mut *tx)
+    .await?;
     if exists {
         return Ok(Stored::AlreadyThere);
     }
@@ -162,7 +165,7 @@ async fn store_commit(db: &Db, commit: &NewCommit) -> anyhow::Result<Stored> {
     let inserted = sqlx::query(
         "INSERT INTO commit_meta (hash_id, author, message, timestamp, refs, repo_id, author_id)
          VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT (hash_id) DO NOTHING",
+         ON CONFLICT (repo_id, hash_id) DO NOTHING",
     )
     .bind(&commit.hash_id)
     .bind(&commit.author_name)
@@ -234,7 +237,7 @@ mod tests {
         app: Router,
         db: Db,
         repo_path: String,
-        _root: TempDir,
+        root: TempDir,
     }
 
     async fn setup(secret: Option<&str>) -> Setup {
@@ -263,7 +266,7 @@ mod tests {
             app,
             db,
             repo_path: repo.path,
-            _root: root,
+            root,
         }
     }
 
@@ -404,6 +407,39 @@ mod tests {
         assert_eq!(json["code"], "invalid_body");
 
         assert!(commits(&s.db).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_same_commit_is_stored_for_each_repository() {
+        let s = setup(Some(SECRET)).await;
+        let owner = crate::db::auth::user_by_username(&s.db, "ada")
+            .await
+            .unwrap()
+            .unwrap();
+        let fork = create_repo(
+            &s.db,
+            s.root.path(),
+            &owner,
+            CreateRepoRequest {
+                name: "rip_git-fork".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        for path in [&s.repo_path, &fork.path] {
+            let body = serde_json::to_string(&commit(path)).unwrap();
+            let (status, _) = post(&s.app, Some(SECRET), &body).await;
+            assert_eq!(status, StatusCode::CREATED, "{path}");
+            // Each repository still gets it only once.
+            let (status, _) = post(&s.app, Some(SECRET), &body).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+        }
+
+        let mut repos: Vec<i64> = commits(&s.db).await.iter().map(|c| c.repo_id).collect();
+        repos.sort();
+        assert_eq!(repos, vec![1, fork.id]);
     }
 
     #[test]
