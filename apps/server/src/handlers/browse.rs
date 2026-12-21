@@ -21,21 +21,21 @@
 //!   or must be a full 40-character commit hash; `{hash}` on the commit page
 //!   must be 7 to 40 hex digits. The crate is then asked about the resolved
 //!   commit hash only.
-//! * The log has a fixed page size and a highest page number.
+//! * The log has a fixed page size and a highest page number, and stops
+//!   offering older pages once the crate cuts a long path search short.
 //!
 //! The git reads are blocking, so each page is built on the blocking pool.
 
 use axum::{
     Router,
-    extract::{Path, Query, State},
-    http::{HeaderValue, StatusCode, header},
+    extract::{FromRequestParts, Path, Query, State},
+    http::{HeaderValue, StatusCode, header, request::Parts},
     response::{IntoResponse, Redirect, Response},
     routing::get,
 };
 use rip_api::{REPO_PAGE_ROUTE, repo_page};
 use rip_browse::{
-    Branch, CommitSummary, EntryKind, Error as BrowseError, File, FileContent, Repo, Tag,
-    TreeEntry,
+    Branch, CommitSummary, EntryKind, Error as BrowseError, File, FileContent, Repo, Tag, TreeEntry,
 };
 use rip_templating::{Raw, Render, html};
 use serde::Deserialize;
@@ -57,9 +57,6 @@ pub const LOG_PAGE_SIZE: usize = 30;
 /// The highest log page, so a request cannot make the server walk an
 /// unbounded part of the history just to skip it.
 pub const LOG_MAX_PAGE: usize = 100;
-
-/// Files larger than this are not served by the raw route.
-pub const RAW_MAX_SIZE: u64 = 20 * 1024 * 1024;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -85,7 +82,7 @@ async fn overview(
         let Some(at) = cx.default_at()? else {
             return Ok(cx.page(Tab::Code, empty_repo_markup()));
         };
-        tree_page(cx, &at, "")
+        tree_page(cx, &at, b"")
     })
     .await
 }
@@ -93,7 +90,7 @@ async fn overview(
 async fn tree(
     State(state): State<AppState>,
     user: Option<CurrentUser>,
-    Path((owner, name, rest)): Path<(String, String, String)>,
+    RestPath { owner, name, rest }: RestPath,
 ) -> Response {
     browse(state, user, owner, name, move |cx| {
         let (at, path) = cx.resolve(&rest)?;
@@ -112,7 +109,7 @@ struct BlobQuery {
 async fn blob(
     State(state): State<AppState>,
     user: Option<CurrentUser>,
-    Path((owner, name, rest)): Path<(String, String, String)>,
+    RestPath { owner, name, rest }: RestPath,
     Query(query): Query<BlobQuery>,
 ) -> Response {
     let plain = query.plain.is_some_and(|v| v != "0");
@@ -126,7 +123,7 @@ async fn blob(
 async fn raw(
     State(state): State<AppState>,
     user: Option<CurrentUser>,
-    Path((owner, name, rest)): Path<(String, String, String)>,
+    RestPath { owner, name, rest }: RestPath,
 ) -> Response {
     browse(state, user, owner, name, move |cx| {
         let (at, path) = cx.resolve(&rest)?;
@@ -151,7 +148,7 @@ async fn commits_default(
         let Some(at) = cx.default_at()? else {
             return Ok(cx.page(Tab::Commits, empty_repo_markup()));
         };
-        commits_page(cx, &at, "", query.page)
+        commits_page(cx, &at, b"", query.page)
     })
     .await
 }
@@ -159,7 +156,7 @@ async fn commits_default(
 async fn commits(
     State(state): State<AppState>,
     user: Option<CurrentUser>,
-    Path((owner, name, rest)): Path<(String, String, String)>,
+    RestPath { owner, name, rest }: RestPath,
     Query(query): Query<LogQuery>,
 ) -> Response {
     browse(state, user, owner, name, move |cx| {
@@ -175,6 +172,40 @@ async fn commit(
     Path((owner, name, id)): Path<(String, String, String)>,
 ) -> Response {
     browse(state, user, owner, name, move |cx| commit_page(cx, &id)).await
+}
+
+/// `{owner}`, `{repo}` and the `{*rest}` after `/{kind}/`, read from the URI
+/// itself: axum refuses a capture that does not decode to UTF-8, and `rest`
+/// is decoded to bytes instead so file names that are not UTF-8 can be named.
+struct RestPath {
+    owner: String,
+    name: String,
+    rest: Vec<u8>,
+}
+
+impl FromRequestParts<AppState> for RestPath {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, _: &AppState) -> Result<Self, Response> {
+        let not_found = || (StatusCode::NOT_FOUND, "Not found").into_response();
+        let path = parts.uri.path().strip_prefix('/').ok_or_else(not_found)?;
+        let mut segments = path.splitn(4, '/');
+        let (Some(owner), Some(name), Some(_kind), Some(rest)) = (
+            segments.next(),
+            segments.next(),
+            segments.next(),
+            segments.next(),
+        ) else {
+            return Err(not_found());
+        };
+        let owner = String::from_utf8(percent_decode(owner)).map_err(|_| not_found())?;
+        let name = String::from_utf8(percent_decode(name)).map_err(|_| not_found())?;
+        Ok(RestPath {
+            owner,
+            name,
+            rest: percent_decode(rest),
+        })
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -249,10 +280,17 @@ where
 }
 
 fn open(found: OwnedRepo, user: Option<User>) -> Result<Cx, PageError> {
-    let OwnedRepo { repo, owner_username } = found;
+    let OwnedRepo {
+        repo,
+        owner_username,
+    } = found;
     let path = std::path::Path::new(&repo.path);
     if !path.is_dir() {
-        tracing::warn!("{owner_username}/{}: {} is missing on disk", repo.name, repo.path);
+        tracing::warn!(
+            "{owner_username}/{}: {} is missing on disk",
+            repo.name,
+            repo.path
+        );
         return Err(PageError::NotFound);
     }
     Ok(Cx {
@@ -283,7 +321,11 @@ struct At {
 impl At {
     /// The ref picker's label: the branch or tag, or a short hash.
     fn label(&self) -> &str {
-        if self.detached { &self.rev[..7] } else { &self.rev }
+        if self.detached {
+            &self.rev[..7]
+        } else {
+            &self.rev
+        }
     }
 }
 
@@ -294,7 +336,10 @@ struct Refs {
 
 impl Cx {
     fn refs(&self) -> Result<Refs, PageError> {
-        Ok(Refs { branches: self.repo.branches()?, tags: self.repo.tags()? })
+        Ok(Refs {
+            branches: self.repo.branches()?,
+            tags: self.repo.tags()?,
+        })
     }
 
     /// The default branch, or `None` for an empty repository.
@@ -305,21 +350,29 @@ impl Cx {
         let commit = self.repo.commit_id(&rev)?;
         let detached = rev == "HEAD";
         let rev = if detached { commit.clone() } else { rev };
-        Ok(Some(At { rev, commit, detached }))
+        Ok(Some(At {
+            rev,
+            commit,
+            detached,
+        }))
     }
 
     /// Splits `{ref}/{path}` from a URL; see the module docs.
-    fn resolve<'r>(&self, rest: &'r str) -> Result<(At, &'r str), PageError> {
-        let rest = rest.trim_start_matches('/');
+    fn resolve<'r>(&self, rest: &'r [u8]) -> Result<(At, &'r [u8]), PageError> {
+        let rest = trim_slashes(rest);
         let refs = self.refs()?;
         let (at, path) = split_ref(&refs, rest).ok_or(PageError::NotFound)?;
         let at = match at {
             Some(at) => at,
             None => {
                 // A full hash: the crate checks it names a commit.
-                let rev = rest[..40].to_owned();
+                let rev = String::from_utf8_lossy(&rest[..40]).into_owned();
                 let commit = self.repo.commit_id(&rev)?;
-                At { rev, commit, detached: true }
+                At {
+                    rev,
+                    commit,
+                    detached: true,
+                }
             }
         };
         Ok((at, path))
@@ -329,8 +382,8 @@ impl Cx {
         repo_page(&self.owner, &self.name)
     }
 
-    fn url(&self, kind: &str, rev: &str, path: &str) -> String {
-        let mut url = format!("{}/{kind}/{}", self.base(), encode(rev));
+    fn url(&self, kind: &str, rev: &str, path: &[u8]) -> String {
+        let mut url = format!("{}/{kind}/{}", self.base(), encode(rev.as_bytes()));
         if !path.is_empty() {
             url.push('/');
             url.push_str(&encode(path));
@@ -339,10 +392,13 @@ impl Cx {
     }
 
     fn page(&self, tab: Tab, body: impl Render) -> Response {
-        wide_page(self.user.as_ref(), html! {
-            {repo_header(self, tab)}
-            {body}
-        })
+        wide_page(
+            self.user.as_ref(),
+            html! {
+                {repo_header(self, tab)}
+                {body}
+            },
+        )
         .into_response()
     }
 }
@@ -350,7 +406,7 @@ impl Cx {
 /// The branch or tag `rest` starts with, and the path after it. Branches win
 /// over tags of the same name, longer names over shorter ones. `Some((None, path))`
 /// when `rest` starts with a 40-digit hex hash instead; `None` when it fits nothing.
-fn split_ref<'r>(refs: &Refs, rest: &'r str) -> Option<(Option<At>, &'r str)> {
+fn split_ref<'r>(refs: &Refs, rest: &'r [u8]) -> Option<(Option<At>, &'r [u8])> {
     let names = refs
         .branches
         .iter()
@@ -358,8 +414,8 @@ fn split_ref<'r>(refs: &Refs, rest: &'r str) -> Option<(Option<At>, &'r str)> {
         .chain(refs.tags.iter().map(|t| (&t.name, &t.commit.id)));
     let mut best: Option<(&String, &String)> = None;
     for (name, commit) in names {
-        let fits = match rest.strip_prefix(name.as_str()) {
-            Some(after) => after.is_empty() || after.starts_with('/'),
+        let fits = match rest.strip_prefix(name.as_bytes()) {
+            Some(after) => after.is_empty() || after[0] == b'/',
             None => false,
         };
         if fits && best.is_none_or(|(best, _)| name.len() > best.len()) {
@@ -367,18 +423,46 @@ fn split_ref<'r>(refs: &Refs, rest: &'r str) -> Option<(Option<At>, &'r str)> {
         }
     }
     if let Some((name, commit)) = best {
-        let at = At { rev: name.clone(), commit: commit.clone(), detached: false };
-        return Some((Some(at), rest[name.len()..].trim_start_matches('/')));
+        let at = At {
+            rev: name.clone(),
+            commit: commit.clone(),
+            detached: false,
+        };
+        return Some((Some(at), trim_slashes(&rest[name.len()..])));
     }
 
     let hash = rest.get(..40)?;
     let after = &rest[40..];
-    (is_hex(hash) && (after.is_empty() || after.starts_with('/')))
-        .then(|| (None, after.trim_start_matches('/')))
+    (is_hex(hash) && (after.is_empty() || after[0] == b'/')).then(|| (None, trim_slashes(after)))
 }
 
-fn is_hex(text: &str) -> bool {
-    text.bytes().all(|b| b.is_ascii_hexdigit())
+fn is_hex(text: impl AsRef<[u8]>) -> bool {
+    text.as_ref().iter().all(u8::is_ascii_hexdigit)
+}
+
+fn trim_slashes(path: &[u8]) -> &[u8] {
+    let start = path.iter().position(|b| *b != b'/').unwrap_or(path.len());
+    &path[start..]
+}
+
+/// Decodes `%XX` escapes to bytes; anything malformed is kept as it is.
+fn percent_decode(text: &str) -> Vec<u8> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push((hi * 16 + lo) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -391,7 +475,7 @@ enum Tab {
     Commits,
 }
 
-fn tree_page(cx: &Cx, at: &At, path: &str) -> Result<Response, PageError> {
+fn tree_page(cx: &Cx, at: &At, path: &[u8]) -> Result<Response, PageError> {
     let entries = match cx.repo.tree(&at.commit, path) {
         Ok(entries) => entries,
         Err(BrowseError::WrongKind { .. }) => {
@@ -400,7 +484,12 @@ fn tree_page(cx: &Cx, at: &At, path: &str) -> Result<Response, PageError> {
         Err(err) => return Err(err.into()),
     };
     let refs = cx.refs()?;
-    let latest = cx.repo.log(&at.commit, path, 0, 1)?.commits.into_iter().next();
+    let latest = cx
+        .repo
+        .log(&at.commit, path, 0, 1)?
+        .commits
+        .into_iter()
+        .next();
     let readme = cx.repo.readme(&at.commit, path)?;
     let readme_html = readme
         .as_ref()
@@ -408,72 +497,75 @@ fn tree_page(cx: &Cx, at: &At, path: &str) -> Result<Response, PageError> {
         .and_then(|readme| Some(render_markdown(cx, at, &readme.file, readme.file.text()?)));
     let parent = parent_dir(path);
 
-    Ok(cx.page(Tab::Code, html! {
-        div {
-            class: style::TOOLBAR,
-            {ref_picker(cx, &refs, at, "tree", path)}
-            {breadcrumbs(cx, at, path)}
+    Ok(cx.page(
+        Tab::Code,
+        html! {
             div {
-                class: "ml-auto",
-                a {
-                    class: style::BUTTON_SECONDARY,
-                    href: {cx.url("commits", &at.rev, path)},
-                    span { aria_hidden: "true", {Raw(ICON_HISTORY)} }
-                    "History"
-                }
-            }
-        }
-        section {
-            class: style::PANEL,
-            if let Some(commit) = &latest {
-                {latest_commit(cx, commit)}
-            }
-            if let Some(parent) = parent {
+                class: style::TOOLBAR,
+                {ref_picker(cx, &refs, at, "tree", path)}
+                {breadcrumbs(cx, at, path)}
                 div {
-                    class: style::LIST_ROW,
-                    span { class: style::ENTRY_ICON, aria_hidden: "true", {Raw(ICON_DIR)} }
+                    class: "ml-auto",
                     a {
-                        class: style::ENTRY_LINK,
-                        href: {tree_link(cx, at, parent)},
-                        aria_label: "Parent directory",
-                        ".."
+                        class: style::BUTTON_SECONDARY,
+                        href: {cx.url("commits", &at.rev, path)},
+                        span { aria_hidden: "true", {Raw(ICON_HISTORY)} }
+                        "History"
                     }
                 }
             }
-            for entry in &entries {
-                {entry_row(cx, at, entry)}
-            }
-            if entries.is_empty() {
-                p { class: style::PANEL_NOTE, "This directory is empty." }
-            }
-        }
-        if let Some(readme) = &readme {
             section {
                 class: style::PANEL,
-                id: "readme",
-                div {
-                    class: style::PANEL_HEADER,
-                    span { aria_hidden: "true", {Raw(ICON_BOOK)} }
-                    a {
-                        class: "font-medium text-ink hover:text-accent",
-                        href: {cx.url("blob", &at.rev, &readme.file.path)},
-                        {readme.file.name.as_str()}
+                if let Some(commit) = &latest {
+                    {latest_commit(cx, commit)}
+                }
+                if let Some(parent) = parent {
+                    div {
+                        class: style::LIST_ROW,
+                        span { class: style::ENTRY_ICON, aria_hidden: "true", {Raw(ICON_DIR)} }
+                        a {
+                            class: style::ENTRY_LINK,
+                            href: {tree_link(cx, at, parent)},
+                            aria_label: "Parent directory",
+                            ".."
+                        }
                     }
                 }
-                match (&readme_html, readme.file.text()) {
-                    (Some(html), _) => div {
-                        class: "markdown",
-                        {Raw(html.as_str())}
-                    },
-                    (None, Some(text)) => {code_view(text)},
-                    _ => p { class: style::PANEL_NOTE, "The README is not a text file." },
+                for entry in &entries {
+                    {entry_row(cx, at, entry)}
+                }
+                if entries.is_empty() {
+                    p { class: style::PANEL_NOTE, "This directory is empty." }
                 }
             }
-        }
-    }))
+            if let Some(readme) = &readme {
+                section {
+                    class: style::PANEL,
+                    id: "readme",
+                    div {
+                        class: style::PANEL_HEADER,
+                        span { aria_hidden: "true", {Raw(ICON_BOOK)} }
+                        a {
+                            class: "font-medium text-ink hover:text-accent",
+                            href: {cx.url("blob", &at.rev, &readme.file.path_bytes)},
+                            {readme.file.name.as_str()}
+                        }
+                    }
+                    match (&readme_html, readme.file.text()) {
+                        (Some(html), _) => div {
+                            class: "markdown",
+                            {Raw(html.as_str())}
+                        },
+                        (None, Some(text)) => {code_view(text)},
+                        _ => p { class: style::PANEL_NOTE, "The README is not a text file." },
+                    }
+                }
+            }
+        },
+    ))
 }
 
-fn blob_page(cx: &Cx, at: &At, path: &str, plain: bool) -> Result<Response, PageError> {
+fn blob_page(cx: &Cx, at: &At, path: &[u8], plain: bool) -> Result<Response, PageError> {
     let file = match cx.repo.file(&at.commit, path) {
         Ok(file) => file,
         Err(BrowseError::WrongKind { .. }) => {
@@ -482,30 +574,35 @@ fn blob_page(cx: &Cx, at: &At, path: &str, plain: bool) -> Result<Response, Page
         Err(err) => return Err(err.into()),
     };
     let refs = cx.refs()?;
-    let latest = cx.repo.log(&at.commit, &file.path, 0, 1)?.commits.into_iter().next();
+    let latest = cx
+        .repo
+        .log(&at.commit, &file.path_bytes, 0, 1)?
+        .commits
+        .into_iter()
+        .next();
     let is_markdown = is_markdown(&file.name);
     let rendered = match file.text() {
         Some(text) if is_markdown && !plain => Some(render_markdown(cx, at, &file, text)),
         _ => None,
     };
     let lines = file.text().map(line_count);
-    let blob_url = cx.url("blob", &at.rev, &file.path);
+    let blob_url = cx.url("blob", &at.rev, &file.path_bytes);
 
     Ok(cx.page(Tab::Code, html! {
         div {
             class: style::TOOLBAR,
-            {ref_picker(cx, &refs, at, "blob", &file.path)}
-            {breadcrumbs(cx, at, &file.path)}
+            {ref_picker(cx, &refs, at, "blob", &file.path_bytes)}
+            {breadcrumbs(cx, at, &file.path_bytes)}
             div {
                 class: "ml-auto flex gap-2",
                 a {
                     class: style::BUTTON_SECONDARY,
-                    href: {cx.url("raw", &at.rev, &file.path)},
+                    href: {cx.url("raw", &at.rev, &file.path_bytes)},
                     "Raw"
                 }
                 a {
                     class: style::BUTTON_SECONDARY,
-                    href: {cx.url("commits", &at.rev, &file.path)},
+                    href: {cx.url("commits", &at.rev, &file.path_bytes)},
                     span { aria_hidden: "true", {Raw(ICON_HISTORY)} }
                     "History"
                 }
@@ -553,19 +650,19 @@ fn blob_page(cx: &Cx, at: &At, path: &str, plain: bool) -> Result<Response, Page
                 (None, FileContent::Binary) => p {
                     class: style::PANEL_NOTE,
                     "Binary file, not shown. "
-                    a { class: style::LINK, href: {cx.url("raw", &at.rev, &file.path)}, "View raw" }
+                    a { class: style::LINK, href: {cx.url("raw", &at.rev, &file.path_bytes)}, "View raw" }
                 },
                 (None, FileContent::TooLarge) => p {
                     class: style::PANEL_NOTE,
                     "This file is too large to show. "
-                    a { class: style::LINK, href: {cx.url("raw", &at.rev, &file.path)}, "View raw" }
+                    a { class: style::LINK, href: {cx.url("raw", &at.rev, &file.path_bytes)}, "View raw" }
                 },
             }
         }
     }))
 }
 
-fn raw_file(cx: &Cx, at: &At, path: &str) -> Result<Response, PageError> {
+fn raw_file(cx: &Cx, at: &At, path: &[u8]) -> Result<Response, PageError> {
     let file = match cx.repo.file(&at.commit, path) {
         Ok(file) => file,
         Err(BrowseError::WrongKind { .. }) => {
@@ -573,12 +670,22 @@ fn raw_file(cx: &Cx, at: &At, path: &str) -> Result<Response, PageError> {
         }
         Err(err) => return Err(err.into()),
     };
-    if file.size > RAW_MAX_SIZE {
-        return Ok((StatusCode::PAYLOAD_TOO_LARGE, "File too large to serve").into_response());
-    }
     let bytes = match file.content {
         FileContent::Text(text) => text.into_bytes(),
-        FileContent::Binary | FileContent::TooLarge => cx.repo.raw(&at.commit, &file.path)?,
+        FileContent::Binary | FileContent::TooLarge => {
+            match cx.repo.raw(&at.commit, &file.path_bytes) {
+                Ok(bytes) => bytes,
+                // Over `rip_browse::MAX_RAW_SIZE`.
+                Err(BrowseError::TooLarge { .. }) => {
+                    return Ok((
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        "This file is too large to download here.",
+                    )
+                        .into_response());
+                }
+                Err(err) => return Err(err.into()),
+            }
+        }
     };
     let content_type = raw_content_type(&file.name, &bytes);
     let mut response = (StatusCode::OK, bytes).into_response();
@@ -586,7 +693,10 @@ fn raw_file(cx: &Cx, at: &At, path: &str) -> Result<Response, PageError> {
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     // Repository content runs on this site's origin: never let a browser
     // treat it as a page with scripts.
-    headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'; sandbox"),
@@ -594,13 +704,15 @@ fn raw_file(cx: &Cx, at: &At, path: &str) -> Result<Response, PageError> {
     Ok(response)
 }
 
-fn commits_page(cx: &Cx, at: &At, path: &str, page: Option<usize>) -> Result<Response, PageError> {
+fn commits_page(cx: &Cx, at: &At, path: &[u8], page: Option<usize>) -> Result<Response, PageError> {
     let page = page.unwrap_or(1);
     if !(1..=LOG_MAX_PAGE).contains(&page) {
         return Err(PageError::NotFound);
     }
     let refs = cx.refs()?;
-    let log = cx.repo.log(&at.commit, path, (page - 1) * LOG_PAGE_SIZE, LOG_PAGE_SIZE)?;
+    let log = cx
+        .repo
+        .log(&at.commit, path, (page - 1) * LOG_PAGE_SIZE, LOG_PAGE_SIZE)?;
     if log.commits.is_empty() && page > 1 {
         return Err(PageError::NotFound);
     }
@@ -608,9 +720,15 @@ fn commits_page(cx: &Cx, at: &At, path: &str, page: Option<usize>) -> Result<Res
     let days = group_by_day(&log.commits);
     let here = cx.url("commits", &at.rev, path);
     let newer = (page > 1).then(|| {
-        if page == 2 { here.clone() } else { format!("{here}?page={}", page - 1) }
+        if page == 2 {
+            here.clone()
+        } else {
+            format!("{here}?page={}", page - 1)
+        }
     });
-    let older = (log.has_more && page < LOG_MAX_PAGE).then(|| format!("{here}?page={}", page + 1));
+    let truncated = log.truncated;
+    let older = (log.has_more && !truncated && page < LOG_MAX_PAGE)
+        .then(|| format!("{here}?page={}", page + 1));
 
     Ok(cx.page(Tab::Commits, html! {
         div {
@@ -639,6 +757,12 @@ fn commits_page(cx: &Cx, at: &At, path: &str, page: Option<usize>) -> Result<Res
                 }
             }
         }
+        if truncated {
+            p {
+                class: "text-center text-sm text-ink-muted",
+                "The history is too long to search further for this path."
+            }
+        }
         if newer.is_some() || older.is_some() {
             nav {
                 class: style::PAGER,
@@ -661,10 +785,14 @@ fn commit_page(cx: &Cx, id: &str) -> Result<Response, PageError> {
     let commit = cx.repo.commit(id)?;
     if commit.id != id {
         // An abbreviated hash: show the page under its full one.
-        return Err(PageError::Redirect(format!("{}/commit/{}", cx.base(), commit.id)));
+        return Err(PageError::Redirect(format!(
+            "{}/commit/{}",
+            cx.base(),
+            commit.id
+        )));
     }
-    let same_committer =
-        commit.committer.name == commit.author.name && commit.committer.email == commit.author.email;
+    let same_committer = commit.committer.name == commit.author.name
+        && commit.committer.email == commit.author.email;
 
     Ok(cx.page(Tab::Commits, html! {
         section {
@@ -674,7 +802,7 @@ fn commit_page(cx: &Cx, id: &str) -> Result<Response, PageError> {
                 h1 { class: "text-lg font-semibold text-ink break-words", {commit.summary.as_str()} }
                 a {
                     class: style::BUTTON_SECONDARY,
-                    href: {cx.url("tree", &commit.id, "")},
+                    href: {cx.url("tree", &commit.id, b"")},
                     "Browse files"
                 }
             }
@@ -788,7 +916,13 @@ fn empty_repo_markup() -> impl Render {
 
 /// The branch and tag dropdown. Each entry links to the same `kind` of page
 /// (`tree`, `blob`, `commits`) at the same `path` on that ref.
-fn ref_picker<'a>(cx: &'a Cx, refs: &'a Refs, at: &'a At, kind: &'a str, path: &'a str) -> impl Render + 'a {
+fn ref_picker<'a>(
+    cx: &'a Cx,
+    refs: &'a Refs,
+    at: &'a At,
+    kind: &'a str,
+    path: &'a [u8],
+) -> impl Render + 'a {
     html! {
         details {
             class: style::DROPDOWN,
@@ -829,16 +963,20 @@ fn ref_picker<'a>(cx: &'a Cx, refs: &'a Refs, at: &'a At, kind: &'a str, path: &
 }
 
 /// `name / dir / file`, every part but the last a link to that directory.
-fn breadcrumbs<'a>(cx: &'a Cx, at: &'a At, path: &'a str) -> impl Render + 'a {
-    let parts: Vec<(&str, &str)> = path
-        .split('/')
-        .filter(|part| !part.is_empty())
-        .scan(0, |end, part| {
-            let start = path[*end..].find(part).map_or(*end, |i| *end + i);
-            *end = start + part.len();
-            Some((part, &path[..*end]))
-        })
-        .collect();
+fn breadcrumbs<'a>(cx: &'a Cx, at: &'a At, path: &'a [u8]) -> impl Render + 'a {
+    // Each part with the path up to and including it.
+    let mut parts: Vec<(String, &[u8])> = Vec::new();
+    let mut end = 0;
+    for part in path.split(|b| *b == b'/') {
+        let start = end;
+        end = (start + part.len() + 1).min(path.len());
+        if !part.is_empty() {
+            parts.push((
+                String::from_utf8_lossy(part).into_owned(),
+                &path[..start + part.len()],
+            ));
+        }
+    }
     let last = parts.len();
     html! {
         nav {
@@ -847,14 +985,14 @@ fn breadcrumbs<'a>(cx: &'a Cx, at: &'a At, path: &'a str) -> impl Render + 'a {
             if last == 0 {
                 span { class: "font-semibold text-ink", {cx.name.as_str()} }
             } else {
-                a { class: "font-semibold text-accent hover:underline", href: {tree_link(cx, at, "")}, {cx.name.as_str()} }
+                a { class: "font-semibold text-accent hover:underline", href: {tree_link(cx, at, b"")}, {cx.name.as_str()} }
             }
             for (i, (part, prefix)) in parts.iter().enumerate() {
                 span { class: "text-ink-muted", aria_hidden: "true", "/" }
                 if i + 1 == last {
-                    span { class: "font-semibold text-ink", aria_current: "page", {*part} }
+                    span { class: "font-semibold text-ink", aria_current: "page", {part.as_str()} }
                 } else {
-                    a { class: "text-accent hover:underline", href: {tree_link(cx, at, prefix)}, {*part} }
+                    a { class: "text-accent hover:underline", href: {tree_link(cx, at, prefix)}, {part.as_str()} }
                 }
             }
         }
@@ -886,10 +1024,10 @@ fn latest_commit<'a>(cx: &'a Cx, commit: &'a CommitSummary) -> impl Render + 'a 
 
 fn entry_row<'a>(cx: &'a Cx, at: &'a At, entry: &'a TreeEntry) -> impl Render + 'a {
     let (icon, href) = match entry.kind {
-        EntryKind::Dir => (ICON_DIR, Some(tree_link(cx, at, &entry.path))),
+        EntryKind::Dir => (ICON_DIR, Some(tree_link(cx, at, &entry.path_bytes))),
         EntryKind::Submodule => (ICON_SUBMODULE, None),
         EntryKind::File | EntryKind::Executable | EntryKind::Symlink => {
-            (ICON_FILE, Some(cx.url("blob", &at.rev, &entry.path)))
+            (ICON_FILE, Some(cx.url("blob", &at.rev, &entry.path_bytes)))
         }
     };
     html! {
@@ -912,7 +1050,7 @@ fn entry_row<'a>(cx: &'a Cx, at: &'a At, entry: &'a TreeEntry) -> impl Render + 
     }
 }
 
-fn log_row<'a>(cx: &'a Cx, commit: &'a CommitSummary, path: &'a str) -> impl Render + 'a {
+fn log_row<'a>(cx: &'a Cx, commit: &'a CommitSummary, path: &'a [u8]) -> impl Render + 'a {
     let url = format!("{}/commit/{}", cx.base(), commit.id);
     html! {
         div {
@@ -1012,15 +1150,23 @@ fn internal_error(user: Option<&User>, err: impl std::fmt::Display) -> Response 
 // ---------------------------------------------------------------------------
 
 /// The tree page for `path`; the repository page itself for the root of the default view.
-fn tree_link(cx: &Cx, at: &At, path: &str) -> String {
+fn tree_link(cx: &Cx, at: &At, path: &[u8]) -> String {
     cx.url("tree", &at.rev, path)
 }
 
 fn render_markdown(cx: &Cx, at: &At, file: &File, text: &str) -> String {
-    let blob = format!("{}/blob/{}", cx.base(), encode(&at.rev));
-    let raw = format!("{}/raw/{}", cx.base(), encode(&at.rev));
-    let dir = parent_dir(&file.path).unwrap_or("");
-    markdown::render(text, &LinkBase { blob: &blob, raw: &raw, dir })
+    let blob = format!("{}/blob/{}", cx.base(), encode(at.rev.as_bytes()));
+    let raw = format!("{}/raw/{}", cx.base(), encode(at.rev.as_bytes()));
+    // Already in URL form, like the links it is joined with.
+    let dir = encode(parent_dir(&file.path_bytes).unwrap_or(b""));
+    markdown::render(
+        text,
+        &LinkBase {
+            blob: &blob,
+            raw: &raw,
+            dir: &dir,
+        },
+    )
 }
 
 fn is_markdown(name: &str) -> bool {
@@ -1029,11 +1175,15 @@ fn is_markdown(name: &str) -> bool {
 }
 
 /// The directory above `path`; `None` at the root.
-fn parent_dir(path: &str) -> Option<&str> {
+fn parent_dir(path: &[u8]) -> Option<&[u8]> {
     if path.is_empty() {
         return None;
     }
-    Some(path.rsplit_once('/').map_or("", |(dir, _)| dir))
+    Some(
+        path.iter()
+            .rposition(|b| *b == b'/')
+            .map_or(&b""[..], |i| &path[..i]),
+    )
 }
 
 fn line_count(text: &str) -> usize {
@@ -1046,9 +1196,9 @@ fn line_count(text: &str) -> usize {
 
 /// Percent-encodes everything but unreserved characters and `/`, so branch
 /// names and paths with spaces, `#`, `?` or `%` survive a round trip.
-fn encode(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for byte in text.bytes() {
+fn encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    for &byte in bytes {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/') {
             out.push(byte as char);
         } else {
@@ -1096,7 +1246,9 @@ fn group_by_day(commits: &[CommitSummary]) -> Vec<(String, Vec<&CommitSummary>)>
 /// What the raw route serves a file as. Images get their type so READMEs can
 /// show them; everything else is plain text or a download.
 fn raw_content_type(name: &str, bytes: &[u8]) -> &'static str {
-    let ext = name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase());
+    let ext = name
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase());
     match ext.as_deref() {
         Some("png") => "image/png",
         Some("jpg" | "jpeg") => "image/jpeg",
@@ -1105,7 +1257,9 @@ fn raw_content_type(name: &str, bytes: &[u8]) -> &'static str {
         Some("avif") => "image/avif",
         Some("ico") => "image/x-icon",
         Some("svg") => "image/svg+xml",
-        _ if !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok() => "text/plain; charset=utf-8",
+        _ if !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok() => {
+            "text/plain; charset=utf-8"
+        }
         _ => "application/octet-stream",
     }
 }
@@ -1134,7 +1288,10 @@ mod tests {
             author: Signature {
                 name: "a".into(),
                 email: "a@b".into(),
-                time: FixedOffset::east_opt(0).unwrap().with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap(),
+                time: FixedOffset::east_opt(0)
+                    .unwrap()
+                    .with_ymd_and_hms(2026, 1, 1, 0, 0, 0)
+                    .unwrap(),
             },
         }
     }
@@ -1145,6 +1302,7 @@ mod tests {
                 .iter()
                 .map(|name| Branch {
                     name: (*name).into(),
+                    full_name: format!("refs/heads/{name}"),
                     is_head: false,
                     commit: summary(&format!("{:b<40}", "b")),
                 })
@@ -1153,6 +1311,7 @@ mod tests {
                 .iter()
                 .map(|name| Tag {
                     name: (*name).into(),
+                    full_name: format!("refs/tags/{name}"),
                     message: None,
                     commit: summary(&format!("{:t<40}", "t")),
                 })
@@ -1161,24 +1320,34 @@ mod tests {
     }
 
     fn split<'r>(refs: &Refs, rest: &'r str) -> Option<(Option<String>, &'r str)> {
-        split_ref(refs, rest).map(|(at, path)| (at.map(|at| at.rev), path))
+        split_ref(refs, rest.as_bytes())
+            .map(|(at, path)| (at.map(|at| at.rev), std::str::from_utf8(path).unwrap()))
     }
 
     #[test]
     fn refs_with_slashes_are_matched_longest_first() {
         let refs = refs(&["main", "feature/login", "feature"], &["v1.0", "main"]);
         assert_eq!(split(&refs, "main"), Some((Some("main".into()), "")));
-        assert_eq!(split(&refs, "main/src/lib.rs"), Some((Some("main".into()), "src/lib.rs")));
+        assert_eq!(
+            split(&refs, "main/src/lib.rs"),
+            Some((Some("main".into()), "src/lib.rs"))
+        );
         assert_eq!(
             split(&refs, "feature/login/src/lib.rs"),
             Some((Some("feature/login".into()), "src/lib.rs"))
         );
-        assert_eq!(split(&refs, "feature/other.rs"), Some((Some("feature".into()), "other.rs")));
-        assert_eq!(split(&refs, "v1.0/README.md"), Some((Some("v1.0".into()), "README.md")));
+        assert_eq!(
+            split(&refs, "feature/other.rs"),
+            Some((Some("feature".into()), "other.rs"))
+        );
+        assert_eq!(
+            split(&refs, "v1.0/README.md"),
+            Some((Some("v1.0".into()), "README.md"))
+        );
         // A prefix of a name is not that name.
         assert_eq!(split(&refs, "mainline/x"), None);
         // The branch wins over the tag of the same name.
-        let at = split_ref(&refs, "main").unwrap().0.unwrap();
+        let at = split_ref(&refs, b"main").unwrap().0.unwrap();
         assert!(at.commit.starts_with('b'));
     }
 
@@ -1188,7 +1357,9 @@ mod tests {
         let hash = "0123456789abcdef0123456789abcdef01234567";
         assert_eq!(split(&refs, hash), Some((None, "")));
         assert_eq!(split(&refs, &format!("{hash}/src")), Some((None, "src")));
-        for rest in ["HEAD", "HEAD~1", "main~1", "main^", "0123456", "@{-1}", ":/fix", "-n"] {
+        for rest in [
+            "HEAD", "HEAD~1", "main~1", "main^", "0123456", "@{-1}", ":/fix", "-n",
+        ] {
             assert_eq!(split(&refs, rest), None, "{rest}");
         }
         assert_eq!(split(&refs, &format!("{hash}x")), None);
@@ -1196,23 +1367,29 @@ mod tests {
 
     #[test]
     fn urls_are_encoded() {
-        assert_eq!(encode("feature/a b#c?d%"), "feature/a%20b%23c%3Fd%25");
-        assert_eq!(encode("src/lib.rs"), "src/lib.rs");
-        assert_eq!(encode("ä"), "%C3%A4");
+        assert_eq!(
+            encode("feature/a b#c?d%".as_bytes()),
+            "feature/a%20b%23c%3Fd%25"
+        );
+        assert_eq!(encode("src/lib.rs".as_bytes()), "src/lib.rs");
+        assert_eq!(encode("ä".as_bytes()), "%C3%A4");
     }
 
     #[test]
     fn helpers() {
-        assert_eq!(parent_dir(""), None);
-        assert_eq!(parent_dir("a"), Some(""));
-        assert_eq!(parent_dir("a/b/c"), Some("a/b"));
+        assert_eq!(parent_dir(b""), None);
+        assert_eq!(parent_dir(b"a"), Some(&b""[..]));
+        assert_eq!(parent_dir(b"a/b/c"), Some(&b"a/b"[..]));
         assert_eq!(line_count(""), 0);
         assert_eq!(line_count("a\nb\n"), 2);
         assert_eq!(line_count("a\nb"), 2);
         assert_eq!(human_size(12), "12 B");
         assert_eq!(human_size(2048), "2.0 KB");
         assert_eq!(raw_content_type("a.png", b"\x89PNG"), "image/png");
-        assert_eq!(raw_content_type("a.html", b"<script>"), "text/plain; charset=utf-8");
+        assert_eq!(
+            raw_content_type("a.html", b"<script>"),
+            "text/plain; charset=utf-8"
+        );
         assert_eq!(raw_content_type("a.bin", b"\0"), "application/octet-stream");
     }
 }
@@ -1254,7 +1431,11 @@ mod page_tests {
             .env_remove("GIT_WORK_TREE")
             .output()
             .unwrap();
-        assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         String::from_utf8(output.stdout).unwrap().trim().to_owned()
     }
 
@@ -1269,20 +1450,41 @@ mod page_tests {
         let root = TempDir::new();
         let ada = test_user(&db, "ada").await;
         let bob = test_user(&db, "bob").await;
-        for (name, visibility) in [("site", Visibility::Public), ("secret", Visibility::Private), ("empty", Visibility::Public)] {
-            let req = CreateRepoRequest { name: name.into(), description: format!("The {name} repo"), visibility };
+        for (name, visibility) in [
+            ("site", Visibility::Public),
+            ("secret", Visibility::Private),
+            ("empty", Visibility::Public),
+        ] {
+            let req = CreateRepoRequest {
+                name: name.into(),
+                description: format!("The {name} repo"),
+                visibility,
+            };
             create_repo(&db, root.path(), &ada, req).await.unwrap();
         }
 
         let work = TempDir::new();
         let dir = work.path();
         git(dir, &["init", "-q", "-b", "main"]);
-        write(dir, "README.md", "# Hello site\n\nSee [setup](docs/setup.md).\n\n<script>alert(1)</script>\n");
+        write(
+            dir,
+            "README.md",
+            "# Hello site\n\nSee [setup](docs/setup.md).\n\n<script>alert(1)</script>\n",
+        );
         write(dir, "src/lib.rs", "pub fn hi() {}\n// <b>not bold</b>\n");
         write(dir, "docs/setup.md", "Run it.\n");
         write(dir, "dir with space/a#b.txt", "odd name\n");
+        // A file name that is not UTF-8.
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let name = std::ffi::OsStr::from_bytes(b"latin1-\xe9.txt");
+            std::fs::write(dir.join(name), "caf\u{e9}\n").unwrap();
+        }
         git(dir, &["add", "-A"]);
-        git(dir, &["commit", "-q", "-m", "First commit", "-m", "With a body."]);
+        git(
+            dir,
+            &["commit", "-q", "-m", "First commit", "-m", "With a body."],
+        );
         git(dir, &["tag", "v1.0"]);
         git(dir, &["checkout", "-q", "-b", "feature/login"]);
         write(dir, "src/login.rs", "fn login() {}\n");
@@ -1309,12 +1511,20 @@ mod page_tests {
         }
     }
 
-    async fn get_as(app: &Router, uri: &str, cookie: Option<&str>) -> (StatusCode, String, Response) {
+    async fn get_as(
+        app: &Router,
+        uri: &str,
+        cookie: Option<&str>,
+    ) -> (StatusCode, String, Response) {
         let mut request = Request::get(uri);
         if let Some(cookie) = cookie {
             request = request.header(header::COOKIE, cookie);
         }
-        let response = app.clone().oneshot(request.body(Body::empty()).unwrap()).await.unwrap();
+        let response = app
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
         let status = response.status();
         let (parts, body) = response.into_parts();
         let body = to_bytes(body, usize::MAX).await.unwrap();
@@ -1361,7 +1571,20 @@ mod page_tests {
         assert!(body.contains("odd name"));
 
         // main has no login.rs.
-        assert_eq!(get(&s.app, "/ada/site/blob/main/src/login.rs").await.0, StatusCode::NOT_FOUND);
+        assert_eq!(
+            get(&s.app, "/ada/site/blob/main/src/login.rs").await.0,
+            StatusCode::NOT_FOUND
+        );
+
+        // Non-UTF-8 names are linked by their bytes and can be opened.
+        let (_, body) = get(&s.app, "/ada/site").await;
+        assert!(
+            body.contains("href=\"/ada/site/blob/main/latin1-%E9.txt\""),
+            "{body}"
+        );
+        let (status, body) = get(&s.app, "/ada/site/blob/main/latin1-%E9.txt").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains("caf\u{e9}"));
     }
 
     #[tokio::test]
@@ -1375,9 +1598,20 @@ mod page_tests {
         let (status, body, response) = get_as(&s.app, "/ada/site/raw/main/README.md", None).await;
         assert_eq!(status, StatusCode::OK);
         assert!(body.starts_with("# Hello site"));
-        assert_eq!(response.headers()[header::CONTENT_TYPE], "text/plain; charset=utf-8");
-        assert_eq!(response.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
-        assert!(response.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap().contains("sandbox"));
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "text/plain; charset=utf-8"
+        );
+        assert_eq!(
+            response.headers()[header::X_CONTENT_TYPE_OPTIONS],
+            "nosniff"
+        );
+        assert!(
+            response.headers()[header::CONTENT_SECURITY_POLICY]
+                .to_str()
+                .unwrap()
+                .contains("sandbox")
+        );
     }
 
     #[tokio::test]
@@ -1385,9 +1619,15 @@ mod page_tests {
         let s = setup().await;
         let (_, _, response) = get_as(&s.app, "/ada/site/tree/main/README.md", None).await;
         assert!(response.status().is_redirection());
-        assert_eq!(response.headers()[header::LOCATION], "/ada/site/blob/main/README.md");
+        assert_eq!(
+            response.headers()[header::LOCATION],
+            "/ada/site/blob/main/README.md"
+        );
         let (_, _, response) = get_as(&s.app, "/ada/site/blob/main/src", None).await;
-        assert_eq!(response.headers()[header::LOCATION], "/ada/site/tree/main/src");
+        assert_eq!(
+            response.headers()[header::LOCATION],
+            "/ada/site/tree/main/src"
+        );
     }
 
     #[tokio::test]
@@ -1399,7 +1639,10 @@ mod page_tests {
 
         // Only commits touching the path.
         let (_, body) = get(&s.app, "/ada/site/commits/feature/login/docs").await;
-        assert!(body.contains("First commit") && !body.contains("Add login"), "{body}");
+        assert!(
+            body.contains("First commit") && !body.contains("Add login"),
+            "{body}"
+        );
 
         let (_, body) = get(&s.app, "/ada/site/commits").await;
         let id = body.split("/ada/site/commit/").nth(1).unwrap()[..40].to_owned();
@@ -1408,14 +1651,24 @@ mod page_tests {
         assert!(body.contains("With a body.") && body.contains("ada@example.com"));
 
         // An abbreviated hash redirects to the full one.
-        let (_, _, response) = get_as(&s.app, &format!("/ada/site/commit/{}", &id[..8]), None).await;
-        assert_eq!(response.headers()[header::LOCATION], format!("/ada/site/commit/{id}").as_str());
+        let (_, _, response) =
+            get_as(&s.app, &format!("/ada/site/commit/{}", &id[..8]), None).await;
+        assert_eq!(
+            response.headers()[header::LOCATION],
+            format!("/ada/site/commit/{id}").as_str()
+        );
 
         // Browsing at a full hash works.
-        assert_eq!(get(&s.app, &format!("/ada/site/tree/{id}/src")).await.0, StatusCode::OK);
+        assert_eq!(
+            get(&s.app, &format!("/ada/site/tree/{id}/src")).await.0,
+            StatusCode::OK
+        );
 
         // Pages past the cap, or past the end, are not found.
-        assert_eq!(get(&s.app, "/ada/site/commits/main?page=2").await.0, StatusCode::NOT_FOUND);
+        assert_eq!(
+            get(&s.app, "/ada/site/commits/main?page=2").await.0,
+            StatusCode::NOT_FOUND
+        );
         let past_cap = format!("/ada/site/commits/main?page={}", LOG_MAX_PAGE + 1);
         assert_eq!(get(&s.app, &past_cap).await.0, StatusCode::NOT_FOUND);
     }
@@ -1441,15 +1694,37 @@ mod page_tests {
     #[tokio::test]
     async fn private_and_missing_repositories_are_not_found() {
         let s = setup().await;
-        for uri in ["/ada/secret", "/ada/secret/tree/main", "/ada/secret/raw/main/README.md", "/ada/secret/commits"] {
-            assert_eq!(get(&s.app, uri).await.0, StatusCode::NOT_FOUND, "anonymous {uri}");
-            assert_eq!(get_as(&s.app, uri, Some(&s.bob_cookie)).await.0, StatusCode::NOT_FOUND, "bob {uri}");
-            assert_eq!(get_as(&s.app, uri, Some(&s.ada_cookie)).await.0, StatusCode::OK, "ada {uri}");
+        for uri in [
+            "/ada/secret",
+            "/ada/secret/tree/main",
+            "/ada/secret/raw/main/README.md",
+            "/ada/secret/commits",
+        ] {
+            assert_eq!(
+                get(&s.app, uri).await.0,
+                StatusCode::NOT_FOUND,
+                "anonymous {uri}"
+            );
+            assert_eq!(
+                get_as(&s.app, uri, Some(&s.bob_cookie)).await.0,
+                StatusCode::NOT_FOUND,
+                "bob {uri}"
+            );
+            assert_eq!(
+                get_as(&s.app, uri, Some(&s.ada_cookie)).await.0,
+                StatusCode::OK,
+                "ada {uri}"
+            );
         }
         let (_, body, _) = get_as(&s.app, "/ada/secret", Some(&s.ada_cookie)).await;
         assert!(body.contains("Private"));
 
-        for uri in ["/ada/nope", "/nobody/site", "/ada/nope/tree/main", "/ada/site/tree/nope"] {
+        for uri in [
+            "/ada/nope",
+            "/nobody/site",
+            "/ada/nope/tree/main",
+            "/ada/site/tree/nope",
+        ] {
             let (status, body) = get(&s.app, uri).await;
             assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
             assert!(body.contains("Page not found"), "{uri}");
@@ -1463,6 +1738,9 @@ mod page_tests {
         assert_eq!(status, StatusCode::OK, "{body}");
         assert!(body.contains("This repository is empty."));
         assert_eq!(get(&s.app, "/ada/empty/commits").await.0, StatusCode::OK);
-        assert_eq!(get(&s.app, "/ada/empty/tree/main").await.0, StatusCode::NOT_FOUND);
+        assert_eq!(
+            get(&s.app, "/ada/empty/tree/main").await.0,
+            StatusCode::NOT_FOUND
+        );
     }
 }

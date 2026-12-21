@@ -110,6 +110,11 @@
   padding-bottom: 0.75rem;
 }
 
+.code-view tr {
+  /* Keep a linked line clear of the sticky navigation bar. */
+  scroll-margin-top: 5rem;
+}
+
 .code-view tr:target td {
   background: color-mix(in srgb, var(--accent-primary) 12%, transparent);
 }

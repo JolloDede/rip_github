@@ -32,13 +32,23 @@ pub fn render(text: &str, base: &LinkBase<'_>) -> String {
         | Options::ENABLE_FOOTNOTES;
     let events = Parser::new_ext(text, options).map(|event| match event {
         Event::Html(html) | Event::InlineHtml(html) => Event::Text(html),
-        Event::Start(Tag::Link { link_type, dest_url, title, id }) => Event::Start(Tag::Link {
+        Event::Start(Tag::Link {
+            link_type,
+            dest_url,
+            title,
+            id,
+        }) => Event::Start(Tag::Link {
             link_type,
             dest_url: resolve(dest_url, base.blob, base.dir),
             title,
             id,
         }),
-        Event::Start(Tag::Image { link_type, dest_url, title, id }) => Event::Start(Tag::Image {
+        Event::Start(Tag::Image {
+            link_type,
+            dest_url,
+            title,
+            id,
+        }) => Event::Start(Tag::Image {
             link_type,
             dest_url: resolve(dest_url, base.raw, base.dir),
             title,
@@ -112,7 +122,10 @@ mod tests {
 
     #[test]
     fn raw_html_is_escaped() {
-        let html = render("hi <script>alert(1)</script>\n\n<img src=x onerror=alert(1)>", &BASE);
+        let html = render(
+            "hi <script>alert(1)</script>\n\n<img src=x onerror=alert(1)>",
+            &BASE,
+        );
         assert!(!html.contains("<script"), "{html}");
         assert!(!html.contains("<img"), "{html}");
         assert!(html.contains("&lt;script&gt;"), "{html}");
@@ -120,7 +133,12 @@ mod tests {
 
     #[test]
     fn dangerous_schemes_are_dropped() {
-        for url in ["javascript:alert(1)", "JavaScript:alert(1)", "data:text/html,x", "vbscript:x"] {
+        for url in [
+            "javascript:alert(1)",
+            "JavaScript:alert(1)",
+            "data:text/html,x",
+            "vbscript:x",
+        ] {
             let html = render(&format!("[x]({url}) ![y]({url})"), &BASE);
             assert!(!html.to_lowercase().contains(&url.to_lowercase()), "{html}");
             assert!(html.contains("href=\"#\""), "{html}");
@@ -136,14 +154,29 @@ mod tests {
             "[a](setup.md) [b](../README.md#usage) [c](/src/lib.rs) [d](#top) ![e](img/logo.png)",
             &BASE,
         );
-        assert!(html.contains("href=\"/ada/site/blob/main/docs/setup.md\""), "{html}");
-        assert!(html.contains("href=\"/ada/site/blob/main/README.md#usage\""), "{html}");
-        assert!(html.contains("href=\"/ada/site/blob/main/src/lib.rs\""), "{html}");
+        assert!(
+            html.contains("href=\"/ada/site/blob/main/docs/setup.md\""),
+            "{html}"
+        );
+        assert!(
+            html.contains("href=\"/ada/site/blob/main/README.md#usage\""),
+            "{html}"
+        );
+        assert!(
+            html.contains("href=\"/ada/site/blob/main/src/lib.rs\""),
+            "{html}"
+        );
         assert!(html.contains("href=\"#top\""), "{html}");
-        assert!(html.contains("src=\"/ada/site/raw/main/docs/img/logo.png\""), "{html}");
+        assert!(
+            html.contains("src=\"/ada/site/raw/main/docs/img/logo.png\""),
+            "{html}"
+        );
         // `..` past the root stays inside the repository.
         let html = render("[x](../../../etc/passwd)", &BASE);
-        assert!(html.contains("href=\"/ada/site/blob/main/etc/passwd\""), "{html}");
+        assert!(
+            html.contains("href=\"/ada/site/blob/main/etc/passwd\""),
+            "{html}"
+        );
     }
 
     #[test]

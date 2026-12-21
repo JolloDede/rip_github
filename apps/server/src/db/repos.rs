@@ -75,11 +75,24 @@ mod tests {
         let ada = test_user(&db, "ada").await;
         let repo = insert(&db, &ada, "Site", Visibility::Public).await;
 
-        let found = repo_by_owner_and_name(&db, "ADA", "site").await.unwrap().unwrap();
+        let found = repo_by_owner_and_name(&db, "ADA", "site")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(found.repo, repo);
         assert_eq!(found.owner_username, "ada");
-        assert!(repo_by_owner_and_name(&db, "ada", "other").await.unwrap().is_none());
-        assert!(repo_by_owner_and_name(&db, "bob", "Site").await.unwrap().is_none());
+        assert!(
+            repo_by_owner_and_name(&db, "ada", "other")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            repo_by_owner_and_name(&db, "bob", "Site")
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -90,11 +103,17 @@ mod tests {
         insert(&db, &ada, "open", Visibility::Public).await;
         insert(&db, &ada, "secret", Visibility::Private).await;
 
-        let open = repo_by_owner_and_name(&db, "ada", "open").await.unwrap().unwrap();
+        let open = repo_by_owner_and_name(&db, "ada", "open")
+            .await
+            .unwrap()
+            .unwrap();
         assert!(open.visible_to(None));
         assert!(open.visible_to(Some(&bob)));
 
-        let secret = repo_by_owner_and_name(&db, "ada", "secret").await.unwrap().unwrap();
+        let secret = repo_by_owner_and_name(&db, "ada", "secret")
+            .await
+            .unwrap()
+            .unwrap();
         assert!(secret.visible_to(Some(&ada)));
         assert!(!secret.visible_to(Some(&bob)));
         assert!(!secret.visible_to(None));
