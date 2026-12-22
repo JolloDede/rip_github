@@ -151,3 +151,16 @@ pub struct IssueEvent {
     pub to_status: Option<String>,
     pub assignee_id: Option<i64>,
 }
+
+/// A personal access token, which git can send instead of the password. Only
+/// the SHA-256 of the token is stored.
+#[derive(Clone, Debug, PartialEq, Eq, FromRow)]
+pub struct AccessToken {
+    pub id: i64,
+    pub user_id: i64,
+    /// What the user called it, such as "laptop".
+    pub name: String,
+    pub token_hash: String,
+    pub created_at: DateTime<Utc>,
+    pub last_used_at: Option<DateTime<Utc>>,
+}

@@ -11,8 +11,13 @@ mod auth;
 mod layout;
 mod repo;
 mod style;
+mod tokens;
 
 pub use auth::CurrentUser;
+pub(crate) use auth::hash_token;
+pub(crate) use tokens::looks_like_token;
+#[cfg(test)]
+pub(crate) use tokens::generate_token;
 use layout::page;
 
 pub fn router() -> Router<crate::AppState> {
@@ -31,6 +36,8 @@ pub fn router() -> Router<crate::AppState> {
         )
         .merge(auth::router())
         .merge(repo::router())
+        .merge(tokens::router())
+        .merge(crate::git_http::router())
 }
 
 async fn home(user: Option<CurrentUser>) -> Response {

@@ -328,11 +328,14 @@ fn repo_card<'a>(owner: &'a str, repo: &'a Repo) -> impl Render + 'a {
 // Repository page
 // ---------------------------------------------------------------------------
 
-/// Placeholder until repositories can be browsed: shows whose repository this is.
+/// Placeholder until repositories can be browsed: shows whose repository this
+/// is and the URL to clone it from.
 async fn repo_page_view(
     CurrentUser(user): CurrentUser,
+    headers: HeaderMap,
     Path((owner, repo)): Path<(String, String)>,
 ) -> Response {
+    let clone_url = clone_url(&headers, &owner, &repo);
     page(Some(&user), html! {
         h1 {
             class: style::H1,
@@ -340,9 +343,26 @@ async fn repo_page_view(
             " / "
             strong { {repo.as_str()} }
         }
+        if let Some(url) = clone_url.as_deref() {
+            label { class: style::LABEL, r#for: "clone-url", "Clone over HTTP" }
+            input {
+                class: style::INPUT,
+                r#type: "text",
+                id: "clone-url",
+                value: {url},
+                readonly: true,
+            }
+        }
         p { class: style::MUTED, "This repository is empty." }
     })
     .into_response()
+}
+
+/// `http://{host}/{owner}/{repo}.git`, from the request's `Host` header.
+fn clone_url(headers: &HeaderMap, owner: &str, repo: &str) -> Option<String> {
+    let host = headers.get(axum::http::header::HOST)?.to_str().ok()?;
+    let repo = repo.strip_suffix(".git").unwrap_or(repo);
+    Some(format!("http://{host}/{owner}/{repo}.git"))
 }
 
 // ---------------------------------------------------------------------------

@@ -84,3 +84,32 @@ impl Drop for TempDir {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
+
+/// Gives `user` the password `password`. The hash uses the smallest Argon2
+/// parameters, which the hash itself records, so checking it stays fast in
+/// debug builds.
+pub async fn set_password(db: &Db, user: &User, password: &str) {
+    use argon2::{Algorithm, Argon2, Params, PasswordHasher, Version, password_hash::SaltString};
+
+    let params = Params::new(Params::MIN_M_COST, Params::MIN_T_COST, Params::MIN_P_COST, None).unwrap();
+    let salt = SaltString::generate(&mut rand::rngs::OsRng);
+    let hash = Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+        .hash_password(password.as_bytes(), &salt)
+        .unwrap()
+        .to_string();
+    sqlx::query(r#"UPDATE "user" SET password_hash = ? WHERE id = ?"#)
+        .bind(hash)
+        .bind(user.id)
+        .execute(db)
+        .await
+        .unwrap();
+}
+
+/// Creates an access token for `user` and returns it.
+pub async fn access_token(db: &Db, user: &User) -> String {
+    let token = crate::handlers::generate_token();
+    db::tokens::create_token(db, user.id, "test", &crate::handlers::hash_token(&token), Utc::now())
+        .await
+        .unwrap();
+    token
+}
