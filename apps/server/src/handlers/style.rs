@@ -141,3 +141,8 @@ pub const AVATAR: &str = "flex size-16 shrink-0 items-center justify-center roun
 
 /// The username on a profile page.
 pub const PROFILE_NAME: &str = "truncate text-2xl font-bold tracking-tight text-ink";
+
+/// One SSH key on `/settings/keys`: name, fingerprint and dates, with its
+/// delete button on the right.
+pub const KEY_CARD: &str = "flex items-center justify-between gap-4 rounded-card border border-line \
+    bg-surface p-4";

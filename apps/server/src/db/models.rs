@@ -164,3 +164,17 @@ pub struct AccessToken {
     pub created_at: DateTime<Utc>,
     pub last_used_at: Option<DateTime<Utc>>,
 }
+
+/// A public key a user signs in to the git SSH server with, see `db::ssh_keys`.
+#[derive(Clone, Debug, PartialEq, Eq, FromRow, Serialize, Deserialize)]
+pub struct SshKey {
+    pub id: i64,
+    pub user_id: i64,
+    pub name: String,
+    /// The OpenSSH line without the comment, for example `ssh-ed25519 AAAA...`.
+    pub public_key: String,
+    /// `SHA256:<base64>`, as `ssh-keygen -l` prints it. Unique.
+    pub fingerprint: String,
+    pub created_at: DateTime<Utc>,
+    pub last_used_at: Option<DateTime<Utc>>,
+}

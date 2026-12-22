@@ -9,6 +9,7 @@ mod git_http;
 mod password;
 pub mod db;
 pub mod repos;
+pub mod ssh;
 #[cfg(test)]
 mod test_util;
 use api::*;
@@ -56,11 +57,31 @@ async fn start() -> anyhow::Result<()> {
     let app = router()
         .nest(rip_api::API_PREFIX, api_handler())
         .layer(rip_logger::Volleyball::new())
-        .with_state(state);
+        .with_state(state.clone());
+
+    // Git over SSH, unless RIP_SSH_PORT is set but empty.
+    let ssh_server = match rip_api::ssh_port() {
+        Some(ssh_port) => {
+            let host_key = ssh::load_or_create_host_key(&rip_api::ssh_host_key_path())?;
+            let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{ssh_port}")).await?;
+            tracing::info!("git over SSH on port {ssh_port}");
+            Some(tokio::spawn(ssh::serve(state.db.clone(), listener, host_key)))
+        }
+        None => {
+            tracing::info!("{} is empty: git over SSH is off", rip_api::SSH_PORT_ENV);
+            None
+        }
+    };
 
     let port = rip_api::api_port();
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{}", port)).await?;
-    axum::serve(listener, app).await?;
+    match ssh_server {
+        Some(ssh_server) => tokio::select! {
+            result = axum::serve(listener, app) => result?,
+            result = ssh_server => result??,
+        },
+        None => axum::serve(listener, app).await?,
+    }
 
     Ok(())
 }

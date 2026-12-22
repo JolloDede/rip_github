@@ -112,6 +112,11 @@ fn navbar(user: Option<&User>) -> impl Render + '_ {
                                     href: super::tokens::TOKENS_PAGE,
                                     "Access tokens"
                                 }
+                                a {
+                                    class: style::DROPDOWN_ITEM,
+                                    href: super::keys::KEYS_PAGE,
+                                    "SSH keys"
+                                }
                                 form {
                                     method: "post",
                                     action: LOGOUT,

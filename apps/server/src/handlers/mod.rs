@@ -8,6 +8,7 @@ use rip_api::user_page;
 use rip_templating::html;
 
 mod auth;
+mod keys;
 mod layout;
 mod repo;
 mod style;
@@ -38,6 +39,8 @@ pub fn router() -> Router<crate::AppState> {
         .merge(repo::router())
         .merge(tokens::router())
         .merge(crate::git_http::router())
+
+        .merge(keys::router())
 }
 
 async fn home(user: Option<CurrentUser>) -> Response {
