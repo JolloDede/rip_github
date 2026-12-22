@@ -30,6 +30,23 @@ pub fn page<'a>(
     user: Option<&'a User>,
     children: impl Render + 'a,
 ) -> Markup<impl Fn(&mut String) + 'a> {
+    shell(user, style::MAIN, children)
+}
+
+/// Like [`page`], with a content column as wide as the navigation bar, for
+/// pages that show code and file lists.
+pub fn wide_page<'a>(
+    user: Option<&'a User>,
+    children: impl Render + 'a,
+) -> Markup<impl Fn(&mut String) + 'a> {
+    shell(user, style::MAIN_WIDE, children)
+}
+
+fn shell<'a>(
+    user: Option<&'a User>,
+    main_class: &'static str,
+    children: impl Render + 'a,
+) -> Markup<impl Fn(&mut String) + 'a> {
     html! {
         {DOCTYPE}
         html {
@@ -44,7 +61,7 @@ pub fn page<'a>(
                 class: style::BODY,
                 {navbar(user)}
                 main {
-                    class: style::MAIN,
+                    class: main_class,
                     {children}
                 }
                 script { {Raw(DROPDOWN_SCRIPT)} }

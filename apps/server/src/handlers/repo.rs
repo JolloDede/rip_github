@@ -1,5 +1,5 @@
-//! Creating a repository from the browser, the repository page it leads to,
-//! and the profile page that lists a user's repositories as cards.
+//! Creating a repository from the browser, and the profile page that lists a
+//! user's repositories as cards. The repository page itself is in `browse.rs`.
 //!
 //! `GET /new` shows the form, `POST /new` takes it as a urlencoded
 //! [`CreateRepoRequest`] and hands it to [`crate::repos::create_repo`], the same
@@ -16,7 +16,7 @@ use axum::{
 };
 use rip_api::{
     CreateRepoError, CreateRepoRequest, NEW_REPO_PAGE, REPO_DESCRIPTION_MAX, REPO_NAME_MAX,
-    REPO_PAGE_ROUTE, USER_PAGE_ROUTE, Visibility, repo_page,
+    USER_PAGE_ROUTE, Visibility, repo_page,
 };
 use rip_templating::{Render, html};
 
@@ -31,7 +31,6 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route(NEW_REPO_PAGE, get(new_repo_page).post(new_repo))
         .route(USER_PAGE_ROUTE, get(profile_page))
-        .route(REPO_PAGE_ROUTE, get(repo_page_view))
 }
 
 // ---------------------------------------------------------------------------
@@ -322,47 +321,6 @@ fn repo_card<'a>(owner: &'a str, repo: &'a Repo) -> impl Render + 'a {
             }
         }
     }
-}
-
-// ---------------------------------------------------------------------------
-// Repository page
-// ---------------------------------------------------------------------------
-
-/// Placeholder until repositories can be browsed: shows whose repository this
-/// is and the URL to clone it from.
-async fn repo_page_view(
-    CurrentUser(user): CurrentUser,
-    headers: HeaderMap,
-    Path((owner, repo)): Path<(String, String)>,
-) -> Response {
-    let clone_url = clone_url(&headers, &owner, &repo);
-    page(Some(&user), html! {
-        h1 {
-            class: style::H1,
-            {owner.as_str()}
-            " / "
-            strong { {repo.as_str()} }
-        }
-        if let Some(url) = clone_url.as_deref() {
-            label { class: style::LABEL, r#for: "clone-url", "Clone over HTTP" }
-            input {
-                class: style::INPUT,
-                r#type: "text",
-                id: "clone-url",
-                value: {url},
-                readonly: true,
-            }
-        }
-        p { class: style::MUTED, "This repository is empty." }
-    })
-    .into_response()
-}
-
-/// `http://{host}/{owner}/{repo}.git`, from the request's `Host` header.
-fn clone_url(headers: &HeaderMap, owner: &str, repo: &str) -> Option<String> {
-    let host = headers.get(axum::http::header::HOST)?.to_str().ok()?;
-    let repo = repo.strip_suffix(".git").unwrap_or(repo);
-    Some(format!("http://{host}/{owner}/{repo}.git"))
 }
 
 // ---------------------------------------------------------------------------

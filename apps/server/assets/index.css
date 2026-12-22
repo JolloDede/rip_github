@@ -65,3 +65,137 @@
   --accent-hover: var(--color-brand-400);
   --accent-text: #0b1120;
 }
+
+/* ---------------------------------------------------------------------------
+   Code browser: file contents with line numbers (`browse.rs`, `code_view`)
+   ------------------------------------------------------------------------- */
+
+.code-view {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+
+.code-view td {
+  padding: 0 1rem;
+  vertical-align: top;
+}
+
+.code-view .ln {
+  width: 1%;
+  padding-right: 0.75rem;
+  text-align: right;
+  user-select: none;
+  color: var(--text-secondary);
+  opacity: 0.7;
+}
+
+.code-view .ln a:hover {
+  color: var(--accent-primary);
+  opacity: 1;
+}
+
+.code-view .lc {
+  white-space: pre;
+  color: var(--text-primary);
+}
+
+.code-view tr:first-child td {
+  padding-top: 0.75rem;
+}
+
+.code-view tr:last-child td {
+  padding-bottom: 0.75rem;
+}
+
+.code-view tr {
+  /* Keep a linked line clear of the sticky navigation bar. */
+  scroll-margin-top: 5rem;
+}
+
+.code-view tr:target td {
+  background: color-mix(in srgb, var(--accent-primary) 12%, transparent);
+}
+
+/* ---------------------------------------------------------------------------
+   Rendered Markdown (READMEs and .md files, `markdown.rs`)
+   ------------------------------------------------------------------------- */
+
+.markdown {
+  padding: 1.5rem 2rem;
+  color: var(--text-primary);
+  line-height: 1.65;
+  overflow-wrap: break-word;
+}
+
+.markdown > :first-child { margin-top: 0; }
+.markdown > :last-child { margin-bottom: 0; }
+
+.markdown h1, .markdown h2, .markdown h3,
+.markdown h4, .markdown h5, .markdown h6 {
+  margin: 1.5em 0 0.6em;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+}
+
+.markdown h1 { font-size: 1.875rem; padding-bottom: 0.3em; border-bottom: 1px solid var(--border-subtle); }
+.markdown h2 { font-size: 1.5rem; padding-bottom: 0.3em; border-bottom: 1px solid var(--border-subtle); }
+.markdown h3 { font-size: 1.25rem; }
+.markdown h4 { font-size: 1rem; }
+.markdown h5, .markdown h6 { font-size: 0.875rem; color: var(--text-secondary); }
+
+.markdown p, .markdown ul, .markdown ol, .markdown blockquote,
+.markdown pre, .markdown table, .markdown hr {
+  margin: 0 0 1em;
+}
+
+.markdown ul { list-style: disc; padding-left: 1.75em; }
+.markdown ol { list-style: decimal; padding-left: 1.75em; }
+.markdown li + li { margin-top: 0.25em; }
+.markdown li > ul, .markdown li > ol { margin: 0.25em 0 0; }
+.markdown li:has(> input[type="checkbox"]) { list-style: none; margin-left: -1.4em; }
+.markdown input[type="checkbox"] { margin-right: 0.4em; accent-color: var(--accent-primary); }
+
+.markdown a {
+  color: var(--accent-primary);
+  font-weight: 500;
+  text-underline-offset: 4px;
+}
+.markdown a:hover { color: var(--accent-hover); text-decoration: underline; }
+
+.markdown strong { font-weight: 700; }
+
+.markdown code {
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  padding: 0.15em 0.35em;
+  border-radius: 0.375rem;
+  background: var(--surface-muted);
+}
+
+.markdown pre {
+  overflow-x: auto;
+  padding: 1em;
+  border-radius: var(--radius-control);
+  background: var(--surface-muted);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+.markdown pre code { padding: 0; background: none; font-size: inherit; }
+
+.markdown blockquote {
+  padding: 0 1em;
+  border-left: 3px solid var(--color-brand-400);
+  color: var(--text-secondary);
+}
+
+.markdown hr { border: 0; border-top: 1px solid var(--border-subtle); }
+
+.markdown img { max-width: 100%; display: inline; }
+
+.markdown table { display: block; overflow-x: auto; border-collapse: collapse; }
+.markdown th, .markdown td { padding: 0.4em 0.8em; border: 1px solid var(--border-subtle); }
+.markdown th { font-weight: 600; background: var(--surface-muted); }

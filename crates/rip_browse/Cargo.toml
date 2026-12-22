@@ -1,0 +1,16 @@
+[package]
+name = "rip_browse"
+version = "0.1.0"
+edition = "2024"
+description = "Read-only code browser over the bare repositories: refs, trees, files, READMEs and history"
+
+[dependencies]
+chrono = "0.4"
+# Only what a read-only browser needs: object and ref access, rev-parse and
+# history walks. No network transport, no worktree checkout.
+gix = { version = "0.91", default-features = false, features = ["sha1", "revision"] }
+rip_api = { path = "../rip_api" }
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"
