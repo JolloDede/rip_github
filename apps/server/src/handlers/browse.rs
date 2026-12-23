@@ -9,6 +9,7 @@
 //! | `/{owner}/{repo}/raw/{ref}/{path}`     | a file's bytes                        |
 //! | `/{owner}/{repo}/commits[/{ref}/{path}]` | the commit log, `?page=N`           |
 //! | `/{owner}/{repo}/commit/{hash}`        | one commit                            |
+//! | `/{owner}/{repo}/refs`                 | every branch and tag                  |
 //!
 //! Rules every route follows:
 //!
@@ -35,7 +36,7 @@ use axum::{
 };
 use rip_api::{REPO_PAGE_ROUTE, repo_page};
 use rip_browse::{
-    Branch, CommitSummary, EntryKind, Error as BrowseError, File, FileContent, RefKind, Repo, Tag,
+    CommitSummary, EntryKind, Error as BrowseError, File, FileContent, RefKind, RefNames, Repo,
     TreeEntry,
 };
 use rip_templating::{Raw, Render, html};
@@ -43,6 +44,7 @@ use serde::Deserialize;
 
 use super::{
     CurrentUser,
+    clone_urls::CloneUrls,
     layout::wide_page,
     markdown::{self, LinkBase},
     style,
@@ -60,9 +62,17 @@ pub const LOG_PAGE_SIZE: usize = 30;
 /// unbounded part of the history just to skip it.
 pub const LOG_MAX_PAGE: usize = 100;
 
+/// Branches, and tags, in the ref picker; `/{owner}/{repo}/refs` lists them all.
+const REF_MENU_MAX: usize = 50;
+
+/// Lines of one file shown on a page. Every line is a table row, so a small file
+/// of blank lines would otherwise become a huge page.
+const CODE_LINES_MAX: usize = 10_000;
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route(REPO_PAGE_ROUTE, get(overview))
+        .route("/{owner}/{repo}/refs", get(all_refs))
         .route("/{owner}/{repo}/tree/{*rest}", get(tree))
         .route("/{owner}/{repo}/blob/{*rest}", get(blob))
         .route("/{owner}/{repo}/raw/{*rest}", get(raw))
@@ -88,6 +98,15 @@ async fn overview(
         tree_page(cx, &at, b"")
     })
     .await
+}
+
+async fn all_refs(
+    State(state): State<AppState>,
+    user: Option<CurrentUser>,
+    headers: HeaderMap,
+    Path((owner, name)): Path<(String, String)>,
+) -> Response {
+    browse(state, user, &headers, owner, name, refs_page).await
 }
 
 async fn tree(
@@ -353,16 +372,17 @@ impl At {
     }
 }
 
+/// The branches and tags the ref picker offers, at most [`REF_MENU_MAX`] each.
 struct Refs {
-    branches: Vec<Branch>,
-    tags: Vec<Tag>,
+    branches: RefNames,
+    tags: RefNames,
 }
 
 impl Cx {
     fn refs(&self) -> Result<Refs, PageError> {
         Ok(Refs {
-            branches: self.repo.branches()?,
-            tags: self.repo.tags()?,
+            branches: self.repo.branch_names(REF_MENU_MAX)?,
+            tags: self.repo.tag_names(REF_MENU_MAX)?,
         })
     }
 
@@ -471,6 +491,10 @@ fn tree_page(cx: &Cx, at: &At, path: &[u8]) -> Result<Response, PageError> {
         .as_ref()
         .filter(|readme| readme.is_markdown)
         .and_then(|readme| Some(render_markdown(cx, at, &readme.file, readme.file.text()?)));
+    let readme_raw = readme
+        .as_ref()
+        .map(|readme| cx.url("raw", &at.rev, &readme.file.path_bytes))
+        .unwrap_or_default();
     let parent = parent_dir(path);
 
     Ok(cx.page(
@@ -533,7 +557,7 @@ fn tree_page(cx: &Cx, at: &At, path: &[u8]) -> Result<Response, PageError> {
                             class: "markdown",
                             {Raw(html.as_str())}
                         },
-                        (None, Some(text)) => {code_view(text)},
+                        (None, Some(text)) => {code_view(text, &readme_raw)},
                         _ => p { class: style::PANEL_NOTE, "The README is not a text file." },
                     }
                 }
@@ -564,6 +588,7 @@ fn blob_page(cx: &Cx, at: &At, path: &[u8], plain: bool) -> Result<Response, Pag
     };
     let lines = file.text().map(line_count);
     let blob_url = cx.url("blob", &at.rev, &file.path_bytes);
+    let raw_url = cx.url("raw", &at.rev, &file.path_bytes);
 
     Ok(cx.page(Tab::Code, html! {
         div {
@@ -623,7 +648,7 @@ fn blob_page(cx: &Cx, at: &At, path: &[u8], plain: bool) -> Result<Response, Pag
             }
             match (&rendered, &file.content) {
                 (Some(html), _) => div { class: "markdown", {Raw(html.as_str())} },
-                (None, FileContent::Text(text)) => {code_view(text)},
+                (None, FileContent::Text(text)) => {code_view(text, &raw_url)},
                 (None, FileContent::Binary) => p {
                     class: style::PANEL_NOTE,
                     "Binary file, not shown. "
@@ -755,6 +780,33 @@ fn commits_page(cx: &Cx, at: &At, path: &[u8], page: Option<usize>) -> Result<Re
     }))
 }
 
+/// Every branch and tag, for repositories with more than the ref picker offers.
+fn refs_page(cx: &Cx) -> Result<Response, PageError> {
+    let branches = cx.repo.branch_names(usize::MAX)?;
+    let tags = cx.repo.tag_names(usize::MAX)?;
+    let lists = [("Branches", &branches), ("Tags", &tags)];
+    Ok(cx.page(Tab::Code, html! {
+        for (title, refs) in lists.iter() {
+            section {
+                class: style::PANEL,
+                h2 { class: style::PANEL_HEADER, {*title} " " span { class: style::COUNT, {refs.total} } }
+                for name in &refs.names {
+                    div {
+                        class: style::LIST_ROW,
+                        a { class: style::ENTRY_LINK, href: {cx.url("tree", name, b"")}, {name.as_str()} }
+                        if refs.head.as_ref() == Some(name) {
+                            span { class: style::BADGE, "default" }
+                        }
+                    }
+                }
+                if refs.names.is_empty() {
+                    p { class: style::PANEL_NOTE, "None yet." }
+                }
+            }
+        }
+    }))
+}
+
 fn commit_page(cx: &Cx, id: &str) -> Result<Response, PageError> {
     if !(7..=40).contains(&id.len()) || !is_hex(id) {
         return Err(PageError::NotFound);
@@ -875,44 +927,6 @@ fn repo_header(cx: &Cx, tab: Tab) -> impl Render + '_ {
                 }
             }
         }
-    }
-}
-
-/// Where to clone a repository from, over each transport the server runs.
-#[derive(Clone, Debug, Default)]
-struct CloneUrls {
-    /// `http://{host}/{owner}/{name}.git`, from the request's `Host` header.
-    http: Option<String>,
-    /// `ssh://git@{host}:{port}/{owner}/{name}.git`; `None` when SSH is off.
-    ssh: Option<String>,
-}
-
-impl CloneUrls {
-    fn new(headers: &HeaderMap, owner: &str, name: &str) -> Self {
-        let Some(host) = headers
-            .get(header::HOST)
-            .and_then(|host| host.to_str().ok())
-        else {
-            return Self::default();
-        };
-        // `example.com:8080` and `[::1]:8080` lose the web port; SSH has its own.
-        let hostname = match host.rsplit_once(':') {
-            Some((name, port)) if port.bytes().all(|b| b.is_ascii_digit()) => name,
-            _ => host,
-        };
-        Self {
-            http: Some(format!("http://{host}/{owner}/{name}.git")),
-            ssh: rip_api::ssh_port()
-                .map(|port| format!("ssh://git@{hostname}:{port}/{owner}/{name}.git")),
-        }
-    }
-
-    /// The URLs with a label each, HTTP first.
-    fn list(&self) -> Vec<(&'static str, &str)> {
-        [("HTTP", self.http.as_deref()), ("SSH", self.ssh.as_deref())]
-            .into_iter()
-            .filter_map(|(label, url)| Some((label, url?)))
-            .collect()
     }
 }
 
@@ -1074,13 +1088,21 @@ fn command_block<'a>(id: &'a str, title: &'a str, commands: impl Render + 'a) ->
 }
 
 /// Copies the text (or value) of the element named by a button's
-/// `data-copy`, and says so on the button for a moment.
+/// `data-copy`, and says so on the button for a moment. Browsers only offer
+/// `navigator.clipboard` on HTTPS and localhost, so on plain HTTP the text is
+/// copied from a temporary field instead.
 const COPY_SCRIPT: &str = "document.querySelectorAll('[data-copy]').forEach(function(b){\
     if(b.dataset.bound)return;b.dataset.bound='1';\
     b.addEventListener('click',function(){\
     var el=document.getElementById(b.dataset.copy);\
-    navigator.clipboard.writeText(el.value!==undefined?el.value:el.textContent).then(function(){\
-    var t=b.textContent;b.textContent='Copied';setTimeout(function(){b.textContent=t;},1500);});});});";
+    var text=el.value!==undefined?el.value:el.textContent;\
+    var say=function(s){b.textContent=s;setTimeout(function(){b.textContent='Copy';},1500);};\
+    var old=function(){var t=document.createElement('textarea');t.value=text;\
+    t.style.position='fixed';t.style.opacity='0';b.parentNode.appendChild(t);t.select();\
+    var ok=false;try{ok=document.execCommand('copy');}catch(e){}\
+    t.remove();b.focus();say(ok?'Copied':'Copy failed');};\
+    if(navigator.clipboard)navigator.clipboard.writeText(text).then(function(){say('Copied');},old);\
+    else old();});});";
 
 /// The HTTP / SSH switch on an empty repository: puts the chosen remote in
 /// the URL field and every command.
@@ -1113,24 +1135,31 @@ fn ref_picker<'a>(
             div {
                 class: style::REF_MENU,
                 p { class: style::DROPDOWN_HEADER, "Branches" }
-                for branch in &refs.branches {
+                for branch in &refs.branches.names {
                     a {
-                        class: {if !at.detached && branch.name == at.rev { style::DROPDOWN_ITEM_ACTIVE } else { style::DROPDOWN_ITEM }},
-                        href: {cx.url(kind, &branch.name, path)},
-                        {branch.name.as_str()}
-                        if branch.is_head {
+                        class: {if !at.detached && *branch == at.rev { style::DROPDOWN_ITEM_ACTIVE } else { style::DROPDOWN_ITEM }},
+                        href: {cx.url(kind, branch, path)},
+                        {branch.as_str()}
+                        if refs.branches.head.as_ref() == Some(branch) {
                             span { class: "ml-2 text-xs text-ink-muted", "default" }
                         }
                     }
                 }
-                if !refs.tags.is_empty() {
+                if !refs.tags.names.is_empty() {
                     p { class: "border-y border-line px-4 py-2 text-sm text-ink-muted", "Tags" }
-                    for tag in &refs.tags {
+                    for tag in &refs.tags.names {
                         a {
-                            class: {if !at.detached && tag.name == at.rev { style::DROPDOWN_ITEM_ACTIVE } else { style::DROPDOWN_ITEM }},
-                            href: {cx.url(kind, &tag.name, path)},
-                            {tag.name.as_str()}
+                            class: {if !at.detached && *tag == at.rev { style::DROPDOWN_ITEM_ACTIVE } else { style::DROPDOWN_ITEM }},
+                            href: {cx.url(kind, tag, path)},
+                            {tag.as_str()}
                         }
+                    }
+                }
+                if refs.branches.total > refs.branches.names.len() || refs.tags.total > refs.tags.names.len() {
+                    a {
+                        class: style::DROPDOWN_ITEM,
+                        href: {format!("{}/refs", cx.base())},
+                        "All " {refs.branches.total} " branches and " {refs.tags.total} " tags"
                     }
                 }
             }
@@ -1261,16 +1290,18 @@ fn log_row<'a>(cx: &'a Cx, commit: &'a CommitSummary, path: &'a [u8]) -> impl Re
     }
 }
 
-/// File content with line numbers; `#L12` in the URL highlights line 12.
-fn code_view(text: &str) -> impl Render + '_ {
+/// File content with line numbers; `#L12` in the URL highlights line 12. Only the
+/// first [`CODE_LINES_MAX`] lines, with a link to `raw_url` for the rest.
+fn code_view<'a>(text: &'a str, raw_url: &'a str) -> impl Render + 'a {
     let text = text.strip_suffix('\n').unwrap_or(text);
+    let cut = text.split('\n').nth(CODE_LINES_MAX).is_some();
     html! {
         div {
             class: "overflow-x-auto",
             table {
                 class: "code-view",
                 tbody {
-                    for (i, line) in text.split('\n').enumerate() {
+                    for (i, line) in text.split('\n').take(CODE_LINES_MAX).enumerate() {
                         tr {
                             id: {format!("L{}", i + 1)},
                             td { class: "ln", a { href: {format!("#L{}", i + 1)}, {i + 1} } }
@@ -1278,6 +1309,13 @@ fn code_view(text: &str) -> impl Render + '_ {
                         }
                     }
                 }
+            }
+        }
+        if cut {
+            p {
+                class: style::PANEL_NOTE,
+                "Only the first " {CODE_LINES_MAX} " lines are shown. "
+                a { class: style::LINK, href: {raw_url}, "View raw" }
             }
         }
     }
@@ -1453,6 +1491,16 @@ const ICON_CODE: &str = r#"<svg class="inline size-4" viewBox="0 0 16 16" fill="
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_files_are_cut_short() {
+        let html = code_view(&"\n".repeat(CODE_LINES_MAX), "/raw").render();
+        assert_eq!(html.matches("<tr").count(), CODE_LINES_MAX);
+        assert!(!html.contains("View raw"));
+        let html = code_view(&"\n".repeat(CODE_LINES_MAX + 1), "/raw").render();
+        assert_eq!(html.matches("<tr").count(), CODE_LINES_MAX);
+        assert!(html.contains("href=\"/raw\""));
+    }
 
     #[test]
     fn urls_are_encoded() {
@@ -1644,6 +1692,12 @@ mod page_tests {
         // The ref picker lists both branches and the tag.
         assert!(body.contains("href=\"/ada/site/tree/feature/login\""));
         assert!(body.contains("href=\"/ada/site/tree/v1.0\""));
+        // Few enough to all be in the menu; the full list is there anyway.
+        assert!(!body.contains("/ada/site/refs"));
+        let (status, body) = get(&s.app, "/ada/site/refs").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains("href=\"/ada/site/tree/feature/login\"") && body.contains("href=\"/ada/site/tree/v1.0\""));
+        assert_eq!(get(&s.app, "/ada/secret/refs").await.0, StatusCode::NOT_FOUND);
         // Owner and repository names are matched without case.
         assert_eq!(get(&s.app, "/ADA/Site").await.0, StatusCode::OK);
     }

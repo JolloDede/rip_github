@@ -97,6 +97,7 @@ pub async fn record_login(db: &Db, user_id: i64, now: DateTime<Utc>) -> sqlx::Re
     Ok(())
 }
 
+/// Stores a new session, and deletes every expired one on the way.
 pub async fn create_session(
     db: &Db,
     token_hash: &str,
@@ -104,6 +105,11 @@ pub async fn create_session(
     now: DateTime<Utc>,
     expires_at: DateTime<Utc>,
 ) -> sqlx::Result<()> {
+    // Browsers drop the cookie when it expires, so nobody asks for these again.
+    sqlx::query("DELETE FROM session WHERE expires_at <= ?")
+        .bind(now)
+        .execute(db)
+        .await?;
     sqlx::query("INSERT INTO session (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)")
         .bind(token_hash)
         .bind(user_id)
@@ -211,6 +217,14 @@ mod tests {
             .unwrap();
 
         create_session(&db, "live", user.id, now, now + Duration::days(1)).await.unwrap();
+        create_session(&db, "old", user.id, now, now - Duration::seconds(1)).await.unwrap();
+        create_session(&db, "older", user.id, now, now - Duration::days(1)).await.unwrap();
+        // Each new session cleared out the ones expired before it.
+        let left: Vec<(String,)> = sqlx::query_as("SELECT token_hash FROM session ORDER BY token_hash")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+        assert_eq!(left, [("live".to_string(),), ("older".to_string(),)]);
         create_session(&db, "old", user.id, now, now - Duration::seconds(1)).await.unwrap();
 
         assert_eq!(user_for_session(&db, "live", now).await.unwrap().unwrap().id, user.id);

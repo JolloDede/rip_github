@@ -1,4 +1,4 @@
-use std::{env, path::PathBuf};
+use std::{env, path::PathBuf, process::ExitCode};
 
 use axum::{http::StatusCode, response::IntoResponse};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
@@ -97,11 +97,15 @@ pub struct AppState {
     pub hook_secret: Option<String>,
 }
 
-pub fn main() {
-    let result = start();
-
-    if let Err(err) = result {
-        println!("Error: {:?}", err);
+/// Runs the server. A failure exits with a non-zero code, so a service manager
+/// sees it.
+pub fn main() -> ExitCode {
+    match start() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("Error: {err:?}");
+            ExitCode::FAILURE
+        }
     }
 }
 

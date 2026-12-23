@@ -9,7 +9,7 @@ use std::str::FromStr;
 
 use sqlx::{
     migrate::Migrator,
-    sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions},
+    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions},
 };
 
 pub mod auth;
@@ -27,7 +27,9 @@ pub static MIGRATOR: Migrator = sqlx::migrate!("../../migrations");
 pub async fn connect(database_url: &str) -> anyhow::Result<Db> {
     let options = SqliteConnectOptions::from_str(database_url)?
         .create_if_missing(true)
-        .foreign_keys(true);
+        .foreign_keys(true)
+        // Readers do not wait for a writer, nor the other way round.
+        .journal_mode(SqliteJournalMode::Wal);
 
     // SQLite creates the database file but not the folder it sits in.
     if let Some(parent) = options.get_filename().parent() {
