@@ -128,7 +128,10 @@ async fn store_commit(db: &Db, commit: &NewCommit) -> anyhow::Result<Stored> {
         return Ok(Stored::UnknownRepo);
     };
 
-    let mut tx = db.begin().await?;
+    // Takes the write lock up front. A plain `BEGIN` takes it at the first
+    // INSERT, and SQLite refuses that at once ("database is locked") when
+    // another connection started writing after our SELECT.
+    let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
     let (exists,): (bool,) = sqlx::query_as(
         "SELECT EXISTS (SELECT 1 FROM commit_meta WHERE repo_id = ? AND hash_id = ?)",
     )
@@ -440,6 +443,29 @@ mod tests {
         let mut repos: Vec<i64> = commits(&s.db).await.iter().map(|c| c.repo_id).collect();
         repos.sort();
         assert_eq!(repos, vec![1, fork.id]);
+    }
+
+    /// Needs a database file: the shared in-memory one has a single connection.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn commits_posted_at_the_same_time_are_all_stored() {
+        let root = TempDir::new();
+        let url = format!("sqlite://{}/db.sqlite", root.path().display());
+        let db = crate::db::connect(&url).await.unwrap();
+        let user = test_user(&db, "ada").await;
+        let req = CreateRepoRequest { name: "rip_git".into(), ..Default::default() };
+        let repo = create_repo(&db, root.path(), &user, req).await.unwrap();
+
+        let tasks: Vec<_> = (0..100)
+            .map(|i| {
+                let (db, mut commit) = (db.clone(), commit(&repo.path));
+                commit.hash_id = format!("{i:040x}");
+                tokio::spawn(async move { store_commit(&db, &commit).await.map(|_| ()) })
+            })
+            .collect();
+        for task in tasks {
+            task.await.unwrap().unwrap();
+        }
+        assert_eq!(commits(&db).await.len(), 100);
     }
 
     #[test]

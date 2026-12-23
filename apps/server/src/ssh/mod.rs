@@ -16,6 +16,7 @@
 //! status, and closes the channel.
 
 pub mod command;
+mod flow;
 #[cfg(test)]
 mod tests;
 
@@ -44,10 +45,12 @@ use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
     process::Command,
-    sync::mpsc,
 };
 
-use self::command::{Outcome, Service};
+use self::{
+    command::{Outcome, Service},
+    flow::{Flow, StdinSender},
+};
 use crate::db::{Db, models::User, ssh_keys};
 
 /// Loads the host key at `path`, or generates an ed25519 key and saves it
@@ -139,7 +142,7 @@ struct ChannelState {
     /// Whether an exec (or shell) request was already answered.
     started: bool,
     /// Feeds git's stdin; dropped on EOF from the client, which closes it.
-    stdin: Option<mpsc::UnboundedSender<Vec<u8>>>,
+    stdin: Option<StdinSender>,
 }
 
 impl Connection {
@@ -320,12 +323,13 @@ impl server::Handler for Connection {
         };
         tracing::info!("ssh: {} git {} {}", user.username, service.subcommand(), repo.path);
 
-        let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        let (stdin_tx, mut stdin_rx, flow) = flow::channel();
         state.stdin = Some(stdin_tx);
         let mut stdin = child.stdin.take().expect("stdin is piped");
         let stdout = child.stdout.take().expect("stdout is piped");
         let stderr = child.stderr.take().expect("stderr is piped");
         let handle = session.handle();
+        let pushed = (service == Service::ReceivePack).then(|| repo.path.clone());
 
         tokio::spawn(async move {
             // Ends when the client sends EOF (the sender is dropped) or git
@@ -334,12 +338,13 @@ impl server::Handler for Connection {
                 if stdin.write_all(&chunk).await.is_err() {
                     break;
                 }
+                stdin_rx.written(chunk.len());
             }
         });
         tokio::spawn(async move {
             let (out, err) = tokio::join!(
-                pump(stdout, &handle, channel, None),
-                pump(stderr, &handle, channel, Some(1)),
+                pump(stdout, &handle, channel, None, &flow),
+                pump(stderr, &handle, channel, Some(1), &flow),
             );
             if let Err(error) = out.and(err) {
                 tracing::debug!("ssh: copying git output: {error}");
@@ -351,6 +356,9 @@ impl server::Handler for Connection {
                     1
                 }
             };
+            if let Some(repo) = pushed {
+                crate::repos::ensure_head(Path::new(&repo)).await;
+            }
             let _ = handle.eof(channel).await;
             let _ = handle.exit_status_request(channel, status).await;
             let _ = handle.close(channel).await;
@@ -365,9 +373,8 @@ impl server::Handler for Connection {
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
         if let Some(stdin) = self.channels.get(&channel).and_then(|state| state.stdin.as_ref()) {
-            // Unbounded so the session loop never waits on git: git may be
-            // blocked writing output that only this loop can send.
-            let _ = stdin.send(data.to_vec());
+            // Waits while git is behind, which makes the client wait too.
+            stdin.send(data.to_vec()).await?;
         }
         Ok(())
     }
@@ -412,6 +419,7 @@ async fn pump(
     handle: &Handle,
     channel: ChannelId,
     ext: Option<u32>,
+    flow: &Flow,
 ) -> io::Result<()> {
     let mut buf = vec![0u8; 32 * 1024];
     loop {
@@ -420,10 +428,13 @@ async fn pump(
             return Ok(());
         }
         let chunk = buf[..n].to_vec();
+        // The session loop has to be free to take this.
+        let waiting = flow.output_waiting();
         let sent = match ext {
             None => handle.data(channel, chunk).await,
             Some(ext) => handle.extended_data(channel, ext, chunk).await,
         };
+        drop(waiting);
         if sent.is_err() {
             return Err(io::Error::new(io::ErrorKind::BrokenPipe, "ssh channel closed"));
         }

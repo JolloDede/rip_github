@@ -159,6 +159,9 @@ fn init_bare(path: &Path) -> anyhow::Result<()> {
     let output = Command::new("git")
         .arg("init")
         .arg("--bare")
+        // What the quick setup on an empty repository pushes. Git's own
+        // default depends on its version and the server's configuration.
+        .arg("--initial-branch=main")
         .arg("--quiet")
         .arg(path)
         // A server started from inside a git hook must not init into that repository.
@@ -177,6 +180,52 @@ fn init_bare(path: &Path) -> anyhow::Result<()> {
     };
     remove_repo_dir(path);
     Err(failure)
+}
+
+/// Points `HEAD` at a branch that exists. Call it after a push.
+///
+/// A new repository's `HEAD` names `main`. If the first push only brings other
+/// branches, `HEAD` leads nowhere: clones check out nothing and the code
+/// browser has to guess. Then `main`, `master` or else the first branch by name
+/// becomes the default. A `HEAD` that already leads to a commit is left alone.
+///
+/// The push itself has succeeded by then, so trouble is only logged.
+pub async fn ensure_head(repo: &Path) {
+    if let Err(err) = try_ensure_head(repo).await {
+        tracing::error!("setting HEAD of {}: {err:#}", repo.display());
+    }
+}
+
+async fn try_ensure_head(repo: &Path) -> anyhow::Result<()> {
+    let git = |args: &[&str]| {
+        let mut command = tokio::process::Command::new("git");
+        command
+            .arg("--git-dir")
+            .arg(repo)
+            .args(args)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE");
+        command
+    };
+
+    let head = git(&["rev-parse", "--verify", "--quiet", "HEAD"]).output().await?;
+    if head.status.success() {
+        return Ok(());
+    }
+    let output = git(&["for-each-ref", "--format=%(refname)", "refs/heads"]).output().await?;
+    anyhow::ensure!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr).trim());
+    let branches = String::from_utf8(output.stdout)?;
+    let branches: Vec<&str> = branches.lines().collect();
+    let Some(branch) = ["refs/heads/main", "refs/heads/master"]
+        .into_iter()
+        .find(|name| branches.contains(name))
+        .or(branches.first().copied())
+    else {
+        return Ok(());
+    };
+    let output = git(&["symbolic-ref", "HEAD", branch]).output().await?;
+    anyhow::ensure!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr).trim());
+    Ok(())
 }
 
 /// Best-effort removal of a repository directory this module created.
@@ -277,12 +326,52 @@ mod tests {
         // A bare repository: HEAD and objects/ at the top, no work tree.
         assert!(expected.join("HEAD").is_file());
         assert!(expected.join("objects").is_dir());
+        let head = std::fs::read_to_string(expected.join("HEAD")).unwrap();
+        assert_eq!(head, "ref: refs/heads/main\n");
         let config = std::fs::read_to_string(expected.join("config")).unwrap();
         assert!(config.contains("bare = true"), "{config}");
 
         let info = repo_info(&repo, &owner.username);
         assert_eq!(info.html_path, "/ada/rip_git");
         assert_eq!(info.owner, "ada");
+    }
+
+    #[tokio::test]
+    async fn head_follows_the_first_push_only() {
+        let db = test_db().await;
+        let root = TempDir::new();
+        let owner = test_user(&db, "ada").await;
+        let repo = create_repo(&db, root.path(), &owner, req("site")).await.unwrap();
+        let path = Path::new(&repo.path);
+        let head = || std::fs::read_to_string(path.join("HEAD")).unwrap();
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .arg("--git-dir")
+                .arg(path)
+                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}: {output:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_string()
+        };
+
+        // Nothing pushed yet.
+        ensure_head(path).await;
+        assert_eq!(head(), "ref: refs/heads/main\n");
+
+        // Only other branches: `master` wins over an earlier name.
+        let tree = git(&["hash-object", "-w", "-t", "tree", "/dev/null"]);
+        let commit = git(&["commit-tree", &tree, "-m", "first"]);
+        git(&["update-ref", "refs/heads/feature/x", &commit]);
+        git(&["update-ref", "refs/heads/master", &commit]);
+        ensure_head(path).await;
+        assert_eq!(head(), "ref: refs/heads/master\n");
+
+        // A HEAD that works stays, even when `main` shows up later.
+        git(&["update-ref", "refs/heads/main", &commit]);
+        ensure_head(path).await;
+        assert_eq!(head(), "ref: refs/heads/master\n");
     }
 
     #[tokio::test]
