@@ -74,6 +74,17 @@ pub struct Tag {
     pub commit: CommitSummary,
 }
 
+/// Names of branches or tags, most recently committed first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefNames {
+    /// Short names, at most as many as were asked for.
+    pub names: Vec<String>,
+    /// The one of `names` that `HEAD` points at; always `None` for tags.
+    pub head: Option<String>,
+    /// How many there are in the repository.
+    pub total: usize,
+}
+
 /// What a tree entry is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum EntryKind {

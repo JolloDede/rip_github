@@ -120,7 +120,17 @@ fn branches_and_tags() {
     assert_eq!(branches[1].commit.author.name, "Ada");
     assert_eq!(branches[1].commit.author.time.to_rfc3339(), "2026-01-03T10:00:00+01:00");
 
+    let names = repo.branch_names(usize::MAX).unwrap();
+    assert_eq!(names.names, branches.iter().map(|b| b.name.clone()).collect::<Vec<_>>());
+    assert_eq!(names.total, branches.len());
+    // Cut to one, the default branch is the one that stays.
+    let one = repo.branch_names(1).unwrap();
+    let head = branches.iter().find(|b| b.is_head).unwrap().name.clone();
+    assert_eq!((one.names, one.head, one.total), (vec![head.clone()], Some(head), branches.len()));
+
     let tags = repo.tags().unwrap();
+    let names = repo.tag_names(usize::MAX).unwrap();
+    assert_eq!(names.names, tags.iter().map(|t| t.name.clone()).collect::<Vec<_>>());
     assert_eq!(tags.len(), 2);
     assert_eq!(tags[0].name, "v1.0");
     assert_eq!(tags[0].message.as_deref(), Some("First release"));
