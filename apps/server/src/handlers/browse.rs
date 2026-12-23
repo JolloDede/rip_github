@@ -34,7 +34,7 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
     routing::get,
 };
-use rip_api::{REPO_PAGE_ROUTE, repo_page};
+use rip_api::{REPO_PAGE_ROUTE, repo_page, user_page};
 use rip_browse::{
     CommitSummary, EntryKind, Error as BrowseError, File, FileContent, RefKind, RefNames, Repo,
     TreeEntry,
@@ -902,7 +902,7 @@ fn repo_header(cx: &Cx, tab: Tab) -> impl Render + '_ {
             class: "flex flex-col gap-3",
             h1 {
                 class: style::REPO_TITLE,
-                span { class: "text-ink-muted", {cx.owner.as_str()} }
+                a { class: "text-ink-muted hover:text-accent hover:underline", href: {user_page(&cx.owner)}, {cx.owner.as_str()} }
                 span { class: "text-ink-muted", aria_hidden: "true", "/" }
                 a { class: "font-bold text-ink hover:text-accent", href: {base.as_str()}, {cx.name.as_str()} }
                 span { class: style::BADGE, if cx.private { "Private" } else { "Public" } }
@@ -1872,6 +1872,16 @@ mod page_tests {
             let (status, body) = get(&s.app, uri).await;
             assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
             assert!(body.contains("Page not found"), "{uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn owner_name_links_to_their_repositories() {
+        let s = setup().await;
+        for uri in ["/ada/site", "/ada/site/commits", "/ada/site/refs", "/ada/empty"] {
+            let (status, body, _) = get_as(&s.app, uri, Some(&s.bob_cookie)).await;
+            assert_eq!(status, StatusCode::OK, "{uri}");
+            assert!(body.contains("href=\"/ada\">ada</a>"), "{uri}: {body}");
         }
     }
 
