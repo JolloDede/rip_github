@@ -3,7 +3,7 @@
 //! body) that is streamed back. git does the protocol work itself, including
 //! protocol v2 (`GIT_PROTOCOL`) and gzip-compressed request bodies.
 
-use std::process::Stdio;
+use std::{path::PathBuf, process::Stdio};
 
 use axum::{
     body::{Body, Bytes},
@@ -145,7 +145,10 @@ pub async fn run(request: CgiRequest<'_>, body: Body) -> Response {
         }
     };
 
-    let mut response = Response::new(Body::from_stream(body_stream(rest, stdout, child)));
+    // Only the push itself, not the ref listing before it, can change branches.
+    let pushed = (request.receive_pack && request.method == "POST")
+        .then(|| PathBuf::from(request.repo_path));
+    let mut response = Response::new(Body::from_stream(body_stream(rest, stdout, child, pushed)));
     *response.status_mut() = status;
     *response.headers_mut() = headers;
     response
@@ -217,19 +220,22 @@ fn parse_head(head: &[u8]) -> Result<(StatusCode, HeaderMap), String> {
 
 /// The response body: `rest` first, then stdout until git closes it. The
 /// child rides along so it is reaped at the end (or killed when the client
-/// goes away and the stream is dropped).
+/// goes away and the stream is dropped). `pushed` is the repository a push went
+/// to; its `HEAD` is checked before the response ends.
 fn body_stream(
     rest: Vec<u8>,
     stdout: ChildStdout,
     child: Child,
+    pushed: Option<PathBuf>,
 ) -> impl futures_util::Stream<Item = std::io::Result<Bytes>> {
     struct State {
         rest: Option<Vec<u8>>,
         stdout: ChildStdout,
         child: Child,
+        pushed: Option<PathBuf>,
         buf: Vec<u8>,
     }
-    let state = State { rest: Some(rest).filter(|rest| !rest.is_empty()), stdout, child, buf: vec![0u8; CHUNK] };
+    let state = State { rest: Some(rest).filter(|rest| !rest.is_empty()), stdout, child, pushed, buf: vec![0u8; CHUNK] };
     stream::unfold(Some(state), |state| async move {
         let mut state = state?;
         if let Some(rest) = state.rest.take() {
@@ -243,6 +249,9 @@ fn body_stream(
                     }
                     Ok(_) => {}
                     Err(err) => tracing::warn!("waiting for git http-backend: {err}"),
+                }
+                if let Some(repo) = &state.pushed {
+                    crate::repos::ensure_head(repo).await;
                 }
                 None
             }

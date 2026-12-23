@@ -15,6 +15,7 @@ pub fn api_handler() -> Router<crate::AppState> {
     Router::new()
         .route(rip_api::REPOS_ROUTE, post(repos::create))
         .route(rip_api::COMMITS_ROUTE, post(commits::create))
+        .route(rip_api::COMMITS_BATCH_ROUTE, post(commits::create_batch))
 }
 
 /// The JSON error every API route answers with.

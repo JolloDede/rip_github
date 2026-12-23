@@ -12,6 +12,12 @@ css:
 css-watch:
     tailwindcss -i {{css_in}} -o {{css_out}} --watch
 
+# Build the post-receive hook into `dir`, for a `core.hooksPath` that covers every
+# repository; see "The hook for every repository" in README.md.
+install-hook dir="data/hooks":
+    cargo build --release -p post_recieve_hook --target-dir target
+    install -D -m 755 target/release/post_recieve_hook "{{dir}}/post-receive"
+
 # Migrations also run automatically when the server starts.
 migrate:
     sqlx migrate run

@@ -26,6 +26,21 @@ pub const API_PREFIX: &str = "/api";
 /// (the server has no secret configured, so it accepts no commits), `500 internal`.
 pub const COMMITS_ROUTE: &str = "/commits";
 
+/// `POST`: record many pushed commits at once, body is a JSON array of
+/// [`NewCommit`]. Relative to [`API_PREFIX`].
+///
+/// Takes the same secret as [`COMMITS_ROUTE`] and answers with the same errors.
+/// All commits are stored or, on an error, none. `200` with a [`BatchStored`].
+/// The body may be at most 2 MB, so the hook splits a long history.
+pub const COMMITS_BATCH_ROUTE: &str = "/commits/batch";
+
+/// Answer of [`COMMITS_BATCH_ROUTE`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BatchStored {
+    /// Commits that are new; the server already had the rest.
+    pub created: usize,
+}
+
 /// Env var holding the secret the server and the git hooks share, so nobody
 /// else can post commits. Both sides must see the same value; the server
 /// refuses every commit while it is unset or empty.

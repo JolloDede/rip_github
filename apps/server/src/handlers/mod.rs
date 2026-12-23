@@ -9,6 +9,7 @@ use rip_templating::html;
 
 mod auth;
 mod browse;
+mod clone_urls;
 mod keys;
 mod layout;
 mod markdown;
@@ -71,19 +72,21 @@ async fn home(user: Option<CurrentUser>) -> Response {
     .into_response()
 }
 
-/// The Tailwind build of `assets/index.css`. It is read from disk on every
-/// request, so `just css-watch` changes show up on reload without a rebuild.
-async fn stylesheet() -> impl IntoResponse {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/output.css");
-    match tokio::fs::read_to_string(path).await {
-        Ok(css) => (StatusCode::OK, [(header::CONTENT_TYPE, "text/css; charset=utf-8")], css),
-        Err(err) => {
-            tracing::warn!("{path}: {err}; run `just css` to build the stylesheet");
-            (
-                StatusCode::NOT_FOUND,
-                [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-                "stylesheet not built, run `just css`".to_string(),
-            )
-        }
+/// The Tailwind build of `assets/index.css`. A release build carries it inside
+/// the binary (see `build.rs`), so the binary runs without the source folder. A
+/// debug build reads it from disk on every request, so `just css-watch` changes
+/// show up on reload without a rebuild.
+async fn stylesheet() -> Response {
+    let css = if cfg!(debug_assertions) {
+        tokio::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/output.css"))
+            .await
+            .unwrap_or_default()
+    } else {
+        include_str!(concat!(env!("OUT_DIR"), "/app.css")).to_string()
+    };
+    if css.is_empty() {
+        tracing::warn!("no stylesheet: run `just css`, and build again for a release build");
+        return (StatusCode::NOT_FOUND, "stylesheet not built, run `just css`").into_response();
     }
+    ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], css).into_response()
 }

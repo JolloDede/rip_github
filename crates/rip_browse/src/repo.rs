@@ -2,7 +2,7 @@
 
 use std::{
     cmp::Reverse,
-    collections::{BinaryHeap, HashSet},
+    collections::{BinaryHeap, HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -15,7 +15,7 @@ use gix::{
 
 use crate::{
     Branch, CommitDetail, CommitSummary, EntryKind, Error, File, FileContent, LogPage, Readme,
-    RefKind, Result, RevPath, Signature, Tag, TreeEntry,
+    RefKind, RefNames, Result, RevPath, Signature, Tag, TreeEntry,
 };
 
 /// Files larger than this are not loaded by [`Repo::file`]; their content is
@@ -34,6 +34,9 @@ pub const MAX_LOG_LIMIT: usize = 100;
 /// so a deep page or a rarely changed path cannot walk all of a huge history.
 pub const MAX_LOG_WALK: usize = 20_000;
 
+/// Memory for decoded objects, per opened repository.
+const OBJECT_CACHE_SIZE: usize = 8 * 1024 * 1024;
+
 /// The most parent steps the `~N` / `^N` suffixes of one revision may take.
 const MAX_ANCESTRY: u64 = 100_000;
 
@@ -49,7 +52,10 @@ pub struct Repo {
 impl Repo {
     /// Opens the repository at `path`, bare or not.
     pub fn open(path: impl Into<PathBuf>) -> Result<Self> {
-        Ok(Self { repo: gix::open(path)? })
+        let mut repo = gix::open(path)?;
+        // History walks read the same commits and trees over and over.
+        repo.object_cache_size_if_unset(OBJECT_CACHE_SIZE);
+        Ok(Self { repo })
     }
 
     /// The git directory, for a bare repository the repository itself.
@@ -134,6 +140,45 @@ impl Repo {
         }
         tags.sort_by(|(a_time, a), (b_time, b)| b_time.cmp(a_time).then_with(|| a.name.cmp(&b.name)));
         Ok(tags.into_iter().map(|(_, tag)| tag).collect())
+    }
+
+    /// The names of the `limit` most recently committed branches, `HEAD`'s
+    /// always among them. Much cheaper than [`branches`](Self::branches).
+    pub fn branch_names(&self, limit: usize) -> Result<RefNames> {
+        let head = self.head_branch()?;
+        self.newest_names(self.repo.references()?.local_branches()?, head, limit)
+    }
+
+    /// The names of the `limit` tags whose commits are most recent. Much
+    /// cheaper than [`tags`](Self::tags).
+    pub fn tag_names(&self, limit: usize) -> Result<RefNames> {
+        self.newest_names(self.repo.references()?.tags()?, None, limit)
+    }
+
+    /// Leaves out refs that do not lead to a readable commit, like `branches` and `tags`.
+    fn newest_names<'r, E>(
+        &'r self,
+        refs: impl Iterator<Item = std::result::Result<gix::Reference<'r>, E>>,
+        head: Option<String>,
+        limit: usize,
+    ) -> Result<RefNames> {
+        let mut found: Vec<(bool, i64, String)> = Vec::new();
+        for reference in refs {
+            let Ok(mut reference) = reference else { continue };
+            let name = reference.name().shorten().to_string();
+            let Ok(commit) = reference.peel_to_commit() else { continue };
+            found.push((head.as_deref() == Some(name.as_str()), commit_seconds(&commit), name));
+        }
+        let total = found.len();
+        // HEAD's branch has to survive the cut.
+        found.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)).then_with(|| a.2.cmp(&b.2)));
+        found.truncate(limit);
+        found.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.2.cmp(&b.2)));
+        Ok(RefNames {
+            head: found.iter().find(|(is_head, ..)| *is_head).map(|(.., name)| name.clone()),
+            names: found.into_iter().map(|(.., name)| name).collect(),
+            total,
+        })
     }
 
     /// The entries of directory `path` at `rev`: directories first, then by
@@ -227,6 +272,8 @@ impl Repo {
         push(&mut queue, &start);
 
         let mut page = LogPage { commits: Vec::new(), has_more: false, truncated: false };
+        // What is at `path` in commits already looked at as someone's parent.
+        let mut known = HashMap::new();
         let mut skipped = 0;
         let mut walked = 0;
         while let Some((_, _, id)) = queue.pop() {
@@ -246,10 +293,15 @@ impl Repo {
                 parents.iter().for_each(|parent| push(&mut queue, parent));
                 true
             } else {
-                let mine = self.entry_at(&commit, &path)?;
+                let mine = match known.remove(&commit.id) {
+                    Some(entry) => entry,
+                    None => self.entry_at(&commit, &path)?,
+                };
                 let mut same = None;
                 for parent in &parents {
-                    if self.entry_at(parent, &path)? == mine {
+                    let theirs = self.entry_at(parent, &path)?;
+                    known.insert(parent.id, theirs);
+                    if theirs == mine {
                         same = Some(parent);
                         break;
                     }

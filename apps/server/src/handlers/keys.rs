@@ -18,7 +18,7 @@ use chrono::Utc;
 use rip_templating::{Render, html};
 use serde::Deserialize;
 
-use super::{CurrentUser, auth::is_htmx, layout::page, style};
+use super::{CurrentUser, auth::is_htmx, clone_urls::CloneUrls, layout::page, style};
 use crate::{
     AppState,
     db::{
@@ -48,9 +48,13 @@ pub struct AddKeyForm {
     public_key: String,
 }
 
-async fn keys_page(State(state): State<AppState>, CurrentUser(user): CurrentUser) -> Response {
+async fn keys_page(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+    headers: HeaderMap,
+) -> Response {
     match ssh_keys::keys_of_user(&state.db, user.id).await {
-        Ok(keys) => keys_page_markup(&user, &keys, &AddKeyForm::default(), None).into_response(),
+        Ok(keys) => keys_page_markup(&headers, &user, &keys, &AddKeyForm::default(), None).into_response(),
         Err(err) => internal_error(err),
     }
 }
@@ -73,7 +77,7 @@ async fn add_key(
     match ssh_keys::keys_of_user(&state.db, user.id).await {
         Ok(keys) => (
             StatusCode::UNPROCESSABLE_ENTITY,
-            keys_page_markup(&user, &keys, &form, Some(&error)),
+            keys_page_markup(&headers, &user, &keys, &form, Some(&error)),
         )
             .into_response(),
         Err(err) => internal_error(err),
@@ -106,19 +110,23 @@ async fn delete_key(
 }
 
 fn keys_page_markup<'a>(
+    headers: &HeaderMap,
     user: &'a User,
     keys: &'a [SshKey],
     form: &'a AddKeyForm,
     error: Option<&'a str>,
-) -> impl IntoResponse + 'a {
+) -> impl IntoResponse + use<'a> {
+    let example = CloneUrls::new(headers, &user.username, "repo").ssh;
     page(Some(user), html! {
         h1 { class: style::H1, "SSH keys" }
         p {
             class: style::MUTED,
             "Keys that may clone and push over SSH as "
             strong { class: "text-ink", {user.username.as_str()} }
-            ", for example "
-            code { "git clone ssh://git@host:2222/" {user.username.as_str()} "/repo.git" }
+            if let Some(example) = &example {
+                ", for example "
+                code { "git clone " {example.as_str()} }
+            }
             "."
         }
         {key_list(keys)}
