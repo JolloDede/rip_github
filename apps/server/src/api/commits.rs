@@ -9,11 +9,13 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use rip_api::{ApiErrorBody, NewCommit};
+use rip_api::{ApiErrorBody, BatchStored, NewCommit};
 use sha2::{Digest, Sha256};
+use sqlx::SqliteConnection;
 
 use super::api_error;
 use crate::{AppState, db::Db};
+use std::collections::HashMap;
 
 /// `201` with the stored commit when it is new, `200` when the commit was
 /// already stored (the hook resends a branch's whole history when the branch
@@ -23,64 +25,97 @@ pub async fn create(
     headers: HeaderMap,
     body: Result<Json<NewCommit>, JsonRejection>,
 ) -> Response {
+    let commit = match check(&state, &headers, body) {
+        Ok(commit) => commit,
+        Err(response) => return response,
+    };
+    match store(&state, std::slice::from_ref(&commit)).await {
+        Ok(0) => (StatusCode::OK, Json(commit)).into_response(),
+        Ok(_) => (StatusCode::CREATED, Json(commit)).into_response(),
+        Err(response) => response,
+    }
+}
+
+/// Many commits in one transaction; see `rip_api::COMMITS_BATCH_ROUTE`.
+pub async fn create_batch(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<Vec<NewCommit>>, JsonRejection>,
+) -> Response {
+    let commits = match check(&state, &headers, body) {
+        Ok(commits) => commits,
+        Err(response) => return response,
+    };
+    match store(&state, &commits).await {
+        Ok(created) => Json(BatchStored { created }).into_response(),
+        Err(response) => response,
+    }
+}
+
+/// The body, if the request carries the hook secret and the body parses.
+fn check<T>(
+    state: &AppState,
+    headers: &HeaderMap,
+    body: Result<Json<T>, JsonRejection>,
+) -> Result<T, Response> {
     // The secret is checked before the body is looked at.
     let Some(secret) = state.hook_secret.as_deref() else {
         tracing::warn!(
             "a commit was posted, but {} is not set, so it was refused",
             rip_api::HOOK_SECRET_ENV
         );
-        return error(
+        return Err(error(
             StatusCode::SERVICE_UNAVAILABLE,
             "hook_secret_unset",
             "The server has no hook secret configured, so it accepts no commits.",
-        );
+        ));
     };
-    if !bearer_matches(&headers, secret) {
-        return error(
+    if !bearer_matches(headers, secret) {
+        return Err(error(
             StatusCode::UNAUTHORIZED,
             "bad_hook_secret",
             "Missing or wrong hook secret.",
-        );
+        ));
     }
 
-    let commit = match body {
-        Ok(Json(commit)) => commit,
-        Err(rejection) => {
-            return api_error(
-                rejection.status(),
-                ApiErrorBody {
-                    code: "invalid_body".into(),
-                    message: rejection.body_text(),
-                    field: None,
-                },
-            );
-        }
-    };
-    if !is_commit_hash(&commit.hash_id) {
-        return api_error(
+    body.map(|Json(body)| body).map_err(|rejection| {
+        api_error(
+            rejection.status(),
+            ApiErrorBody {
+                code: "invalid_body".into(),
+                message: rejection.body_text(),
+                field: None,
+            },
+        )
+    })
+}
+
+/// Stores `commits` and returns how many were new, or the error to answer with.
+async fn store(state: &AppState, commits: &[NewCommit]) -> Result<usize, Response> {
+    if !commits.iter().all(|commit| is_commit_hash(&commit.hash_id)) {
+        return Err(api_error(
             StatusCode::UNPROCESSABLE_ENTITY,
             ApiErrorBody {
                 code: "invalid_hash".into(),
                 message: "hash_id must be a full lowercase hex commit hash.".into(),
                 field: Some("hash_id".into()),
             },
-        );
+        ));
     }
 
-    match store_commit(&state.db, &commit).await {
-        Ok(Stored::Created) => (StatusCode::CREATED, Json(commit)).into_response(),
-        Ok(Stored::AlreadyThere) => (StatusCode::OK, Json(commit)).into_response(),
-        Ok(Stored::UnknownRepo) => api_error(
+    match store_commits(&state.db, commits).await {
+        Ok(Some(created)) => Ok(created),
+        Ok(None) => Err(api_error(
             StatusCode::NOT_FOUND,
             ApiErrorBody {
                 code: "repo_not_found".into(),
                 message: "No repository is stored at that path.".into(),
                 field: Some("repo_path".into()),
             },
-        ),
+        )),
         Err(err) => {
-            tracing::error!("storing commit {}: {err:#}", commit.hash_id);
-            api_error(StatusCode::INTERNAL_SERVER_ERROR, ApiErrorBody::internal())
+            tracing::error!("storing {} pushed commits: {err:#}", commits.len());
+            Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, ApiErrorBody::internal()))
         }
     }
 }
@@ -114,24 +149,43 @@ fn is_commit_hash(hash: &str) -> bool {
     matches!(hash.len(), 40 | 64) && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-enum Stored {
-    Created,
-    AlreadyThere,
-    UnknownRepo,
-}
-
-/// Inserts the commit into `commit_meta` for the repository found by its path,
-/// linked to an `author` row (found by e-mail, or created and tied to the user
-/// with that e-mail). Every repository that has the commit gets its own row.
-async fn store_commit(db: &Db, commit: &NewCommit) -> anyhow::Result<Stored> {
-    let Some(repo_id) = repo_id_by_path(db, &commit.repo_path).await? else {
-        return Ok(Stored::UnknownRepo);
-    };
+/// Stores every commit in one transaction and returns how many were new; `None`,
+/// with nothing stored, when a repository is unknown.
+async fn store_commits(db: &Db, commits: &[NewCommit]) -> anyhow::Result<Option<usize>> {
+    let mut repo_ids = HashMap::new();
+    for commit in commits {
+        let path = commit.repo_path.as_str();
+        if !repo_ids.contains_key(path) {
+            let Some(id) = repo_id_by_path(db, path).await? else {
+                return Ok(None);
+            };
+            repo_ids.insert(path, id);
+        }
+    }
 
     // Takes the write lock up front. A plain `BEGIN` takes it at the first
     // INSERT, and SQLite refuses that at once ("database is locked") when
     // another connection started writing after our SELECT.
     let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
+    let mut created = 0;
+    for commit in commits {
+        if insert_commit(&mut tx, repo_ids[commit.repo_path.as_str()], commit).await? {
+            created += 1;
+        }
+    }
+    tx.commit().await?;
+    Ok(Some(created))
+}
+
+/// Inserts the commit into `commit_meta` for the repository found by its path,
+/// linked to an `author` row (found by e-mail, or created and tied to the user
+/// with that e-mail). Every repository that has the commit gets its own row.
+/// Returns whether it was new.
+async fn insert_commit(
+    tx: &mut SqliteConnection,
+    repo_id: i64,
+    commit: &NewCommit,
+) -> sqlx::Result<bool> {
     let (exists,): (bool,) = sqlx::query_as(
         "SELECT EXISTS (SELECT 1 FROM commit_meta WHERE repo_id = ? AND hash_id = ?)",
     )
@@ -140,7 +194,7 @@ async fn store_commit(db: &Db, commit: &NewCommit) -> anyhow::Result<Stored> {
     .fetch_one(&mut *tx)
     .await?;
     if exists {
-        return Ok(Stored::AlreadyThere);
+        return Ok(false);
     }
 
     let author_id: Option<(i64,)> =
@@ -180,13 +234,7 @@ async fn store_commit(db: &Db, commit: &NewCommit) -> anyhow::Result<Stored> {
     .execute(&mut *tx)
     .await?
     .rows_affected();
-    tx.commit().await?;
-
-    Ok(if inserted == 1 {
-        Stored::Created
-    } else {
-        Stored::AlreadyThere
-    })
+    Ok(inserted == 1)
 }
 
 /// The repository stored at `path`. The hook sends a canonical path, while
@@ -220,7 +268,7 @@ mod tests {
         http::Request,
     };
     use chrono::DateTime;
-    use rip_api::{API_PREFIX, COMMITS_ROUTE, CreateRepoRequest};
+    use rip_api::{API_PREFIX, COMMITS_BATCH_ROUTE, COMMITS_ROUTE, CreateRepoRequest};
     use serde_json::Value;
     use tower::ServiceExt;
 
@@ -459,13 +507,55 @@ mod tests {
             .map(|i| {
                 let (db, mut commit) = (db.clone(), commit(&repo.path));
                 commit.hash_id = format!("{i:040x}");
-                tokio::spawn(async move { store_commit(&db, &commit).await.map(|_| ()) })
+                tokio::spawn(async move { store_commits(&db, &[commit]).await.map(|_| ()) })
             })
             .collect();
         for task in tasks {
             task.await.unwrap().unwrap();
         }
         assert_eq!(commits(&db).await.len(), 100);
+    }
+
+    #[tokio::test]
+    async fn a_batch_is_stored_as_a_whole() {
+        let s = setup(Some(SECRET)).await;
+        let commit = |hash: &str, path: &str| NewCommit { hash_id: hash.into(), ..commit(path) };
+        let (a, b) = ("a".repeat(40), "b".repeat(40));
+        let post = |secret: Option<&'static str>, batch: Vec<NewCommit>| {
+            let mut request = Request::post(format!("{API_PREFIX}{COMMITS_BATCH_ROUTE}"))
+                .header(header::CONTENT_TYPE, "application/json");
+            if let Some(secret) = secret {
+                request = request.header(header::AUTHORIZATION, format!("Bearer {secret}"));
+            }
+            let request = request.body(Body::from(serde_json::to_string(&batch).unwrap())).unwrap();
+            let app = s.app.clone();
+            async move {
+                let response = app.oneshot(request).await.unwrap();
+                let status = response.status();
+                let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+                (status, serde_json::from_slice::<Value>(&bytes).unwrap())
+            }
+        };
+
+        // One bad commit, and nothing is stored.
+        for (bad, expected) in [
+            (commit("HEAD", &s.repo_path), StatusCode::UNPROCESSABLE_ENTITY),
+            (commit(&b, "/nowhere/x.git"), StatusCode::NOT_FOUND),
+        ] {
+            let (status, _) = post(Some(SECRET), vec![commit(&a, &s.repo_path), bad]).await;
+            assert_eq!(status, expected);
+        }
+        let (status, _) = post(None, vec![commit(&a, &s.repo_path)]).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert!(commits(&s.db).await.is_empty());
+
+        let (status, json) = post(Some(SECRET), vec![commit(&a, &s.repo_path)]).await;
+        assert_eq!((status, json["created"].as_u64()), (StatusCode::OK, Some(1)));
+        // Known commits are skipped.
+        let both = vec![commit(&a, &s.repo_path), commit(&b, &s.repo_path)];
+        let (_, json) = post(Some(SECRET), both).await;
+        assert_eq!(json["created"], 1);
+        assert_eq!(commits(&s.db).await.len(), 2);
     }
 
     #[test]

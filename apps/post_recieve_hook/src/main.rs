@@ -1,4 +1,5 @@
-//! Git `post-receive` hook: sends every newly pushed commit to the server.
+//! Git `post-receive` hook: sends every newly pushed commit to the server, many
+//! per request.
 //!
 //! Git runs it inside the bare repository after the refs are updated and
 //! writes one line per updated ref to stdin: `<old-sha> <new-sha> <ref-name>`.
@@ -8,17 +9,22 @@
 use std::{env, io::stdin, process::Command, time::Duration};
 
 use chrono::DateTime;
-use rip_api::{COMMITS_ROUTE, HOOK_SECRET_ENV, NewCommit, api_url, hook_secret, server_url};
+use rip_api::{COMMITS_BATCH_ROUTE, HOOK_SECRET_ENV, NewCommit, api_url, hook_secret, server_url};
 use ureq::Agent;
 
 /// The sha git uses for "no commit": a new ref has it as old, a deleted ref as new.
 const ZERO_SHA: &str = "0000000000000000000000000000000000000000";
 
 /// Keeps a push from hanging when the server is down.
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Most commits in one request, and most bytes of commit text; the server takes
+/// bodies of up to 2 MB, and JSON escaping makes the text longer.
+const BATCH_COMMITS: usize = 500;
+const BATCH_BYTES: usize = 500_000;
 
 fn main() {
-    let url = api_url(&server_url(), COMMITS_ROUTE);
+    let url = api_url(&server_url(), COMMITS_BATCH_ROUTE);
     let Some(secret) = hook_secret() else {
         return eprintln!(
             "rip hook: {HOOK_SECRET_ENV} is not set, so no commits were sent to the server"
@@ -48,25 +54,29 @@ fn main() {
             continue;
         }
 
-        let hashes = match new_commits(old, new) {
-            Ok(hashes) => hashes,
+        let commits = match new_commits(old, new, &repo_path, ref_name) {
+            Ok(commits) => commits,
             Err(err) => {
                 eprintln!("rip hook: cannot list commits for {ref_name}: {err}");
                 continue;
             }
         };
-        for hash in hashes {
-            let sent = read_commit(&hash, &repo_path, ref_name).and_then(|commit| {
-                agent
-                    .post(&url)
-                    .header("Authorization", &authorization)
-                    .send_json(&commit)
-                    .map(|_| ())
-                    .map_err(|err| err.to_string())
-            });
-            if let Err(err) = sent {
-                eprintln!("rip hook: could not send commit {hash} to {url}: {err}");
+        let mut sent = 0;
+        for batch in batches(&commits) {
+            let result = agent
+                .post(&url)
+                .header("Authorization", &authorization)
+                .send_json(batch);
+            if let Err(err) = result {
+                // The next batch would most likely fail the same way.
+                eprintln!(
+                    "rip hook: could not send {} of {} commits on {ref_name} to {url}: {err}",
+                    commits.len() - sent,
+                    commits.len()
+                );
+                break;
             }
+            sent += batch.len();
         }
     }
 }
@@ -79,53 +89,103 @@ fn parse_ref_update(line: &str) -> Option<(&str, &str, &str)> {
 }
 
 /// The commits the push added to a ref, oldest first. For a new ref that is
-/// its whole history; the server can skip hashes it already has.
-fn new_commits(old: &str, new: &str) -> Result<Vec<String>, String> {
+/// its whole history; the server skips the ones it already has.
+fn new_commits(old: &str, new: &str, repo_path: &str, ref_name: &str) -> Result<Vec<NewCommit>, String> {
     let range = if old == ZERO_SHA {
         new.to_string()
     } else {
         format!("{old}..{new}")
     };
-    let output = git(&["rev-list", "--reverse", &range])?;
-    Ok(output.lines().map(str::to_string).collect())
-}
-
-fn read_commit(hash: &str, repo_path: &str, ref_name: &str) -> Result<NewCommit, String> {
-    // NUL separated, so a message with any characters in it still splits cleanly.
-    let output = git(&["show", "-s", "--format=%H%x00%an%x00%ae%x00%aI%x00%B", hash])?;
-    let fields: Vec<&str> = output.splitn(5, '\0').collect();
-    let [hash_id, author_name, author_email, date, message] = fields[..] else {
-        return Err(format!("unexpected git show output for {hash}"));
-    };
-    let timestamp = DateTime::parse_from_rfc3339(date)
-        .map_err(|err| format!("bad author date {date:?}: {err}"))?
-        .to_utc();
-
-    Ok(NewCommit {
-        repo_path: repo_path.to_string(),
-        hash_id: hash_id.to_string(),
-        author_name: author_name.to_string(),
-        author_email: author_email.to_string(),
-        message: message.trim_end().to_string(),
-        timestamp,
-        ref_name: ref_name.to_string(),
-    })
-}
-
-fn git(args: &[&str]) -> Result<String, String> {
+    // NUL after every field, so a message with any characters in it still splits cleanly.
     let output = Command::new("git")
-        .args(args)
+        .args(["rev-list", "--reverse", "--no-commit-header"])
+        .args(["--format=%H%x00%an%x00%ae%x00%aI%x00%B%x00", &range])
         .output()
         .map_err(|err| format!("cannot run git: {err}"))?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }
-    String::from_utf8(output.stdout).map_err(|err| err.to_string())
+    parse_commits(&String::from_utf8_lossy(&output.stdout), repo_path, ref_name)
+}
+
+fn parse_commits(output: &str, repo_path: &str, ref_name: &str) -> Result<Vec<NewCommit>, String> {
+    let fields: Vec<&str> = output.split('\0').collect();
+    // The last piece is the newline after the last commit.
+    fields
+        .chunks_exact(5)
+        .map(|commit| {
+            let [hash, author_name, author_email, date, message] = commit else {
+                unreachable!("chunks of five")
+            };
+            let hash = hash.trim_start();
+            let timestamp = DateTime::parse_from_rfc3339(date)
+                .map_err(|err| format!("bad author date {date:?} in {hash}: {err}"))?
+                .to_utc();
+            Ok(NewCommit {
+                repo_path: repo_path.to_string(),
+                hash_id: hash.to_string(),
+                author_name: author_name.to_string(),
+                author_email: author_email.to_string(),
+                message: message.trim_end().to_string(),
+                timestamp,
+                ref_name: ref_name.to_string(),
+            })
+        })
+        .collect()
+}
+
+/// `commits` in order, cut into pieces of at most [`BATCH_COMMITS`] and about
+/// [`BATCH_BYTES`]. A single commit larger than that gets a piece of its own.
+fn batches(mut commits: &[NewCommit]) -> Vec<&[NewCommit]> {
+    let mut batches = Vec::new();
+    while !commits.is_empty() {
+        let mut bytes = 0;
+        let fitting = commits
+            .iter()
+            .take(BATCH_COMMITS)
+            .take_while(|commit| {
+                bytes += size(commit);
+                bytes <= BATCH_BYTES
+            })
+            .count();
+        let (batch, rest) = commits.split_at(fitting.max(1));
+        batches.push(batch);
+        commits = rest;
+    }
+    batches
+}
+
+fn size(commit: &NewCommit) -> usize {
+    // 250 for the hash, the date and the field names.
+    250 + commit.repo_path.len()
+        + commit.ref_name.len()
+        + commit.author_name.len()
+        + commit.author_email.len()
+        + commit.message.len()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn splits_git_output_and_batches_it() {
+        let one = |hash: &str, message: &str| format!("{hash}\0Ada\0ada@example.com\02026-12-15T20:15:21+01:00\0{message}\0\n");
+        let output = one("aa", "First\n\nBody\n") + &one("bb", "");
+        let commits = parse_commits(&output, "/r/x.git", "refs/heads/main").unwrap();
+        assert_eq!(commits.len(), 2);
+        assert_eq!((commits[0].hash_id.as_str(), commits[0].message.as_str()), ("aa", "First\n\nBody"));
+        assert_eq!((commits[1].hash_id.as_str(), commits[1].message.as_str()), ("bb", ""));
+        assert!(parse_commits("", "", "").unwrap().is_empty());
+
+        let mut many = vec![commits[0].clone(); BATCH_COMMITS + 1];
+        let sizes = |commits: &[NewCommit]| batches(commits).iter().map(|b| b.len()).collect::<Vec<_>>();
+        assert_eq!(sizes(&many), [BATCH_COMMITS, 1]);
+        many.truncate(3);
+        many[1].message = "x".repeat(BATCH_BYTES);
+        assert_eq!(sizes(&many), [1, 1, 1]);
+        assert!(sizes(&[]).is_empty());
+    }
 
     #[test]
     fn parses_a_ref_update_line() {
