@@ -20,7 +20,7 @@ use rip_api::Visibility;
 
 use crate::db::{
     Db,
-    models::{Repo, User},
+    models::{Repo, RepoGroup, User},
 };
 
 /// What a git client wants to do with a repository.
@@ -63,6 +63,18 @@ pub fn decide(user: Option<&User>, repo: Option<&Repo>, action: Action) -> Acces
         Action::Write if is_owner => Access::Allow,
         Action::Write => Access::Deny,
     }
+}
+
+/// Whether `user` may know that `group` exists. The same rule as for reading a
+/// repository: a public group is for anyone, a private one for its owner. It
+/// says nothing about the repositories in the group, which each need [`decide`].
+pub fn may_see_group(user: Option<&User>, group: &RepoGroup) -> bool {
+    group.visibility == Visibility::Public || owns_group(user, group)
+}
+
+/// Whether `user` may change or delete `group`.
+pub fn owns_group(user: Option<&User>, group: &RepoGroup) -> bool {
+    user.is_some_and(|user| user.id == group.owner_id)
 }
 
 /// The repository `name` of user `owner`. Both are compared ignoring case,

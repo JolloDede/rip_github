@@ -10,6 +10,7 @@ use rip_templating::html;
 mod auth;
 mod browse;
 mod clone_urls;
+mod groups;
 mod keys;
 mod layout;
 mod markdown;
@@ -39,6 +40,7 @@ pub fn router() -> Router<crate::AppState> {
             }),
         )
         .merge(auth::router())
+        .merge(groups::router())
         .merge(repo::router())
         .merge(tokens::router())
         .merge(crate::git_http::router())

@@ -13,6 +13,7 @@ use sqlx::{
 };
 
 pub mod auth;
+pub mod groups;
 pub mod models;
 pub mod repos;
 pub mod ssh_keys;

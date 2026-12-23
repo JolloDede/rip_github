@@ -10,6 +10,7 @@
 //! | `/{owner}/{repo}/commits[/{ref}/{path}]` | the commit log, `?page=N`           |
 //! | `/{owner}/{repo}/commit/{hash}`        | one commit                            |
 //! | `/{owner}/{repo}/refs`                 | every branch and tag                  |
+//! | `/{owner}/{repo}/settings`             | who can see it; for its owner only    |
 //!
 //! Rules every route follows:
 //!
@@ -28,13 +29,13 @@
 //! The git reads are blocking, so each page is built on the blocking pool.
 
 use axum::{
-    Router,
+    Form, Router,
     extract::{FromRequestParts, Path, Query, State},
     http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts},
     response::{IntoResponse, Redirect, Response},
     routing::get,
 };
-use rip_api::{REPO_PAGE_ROUTE, repo_page, user_page};
+use rip_api::{REPO_PAGE_ROUTE, Visibility, repo_page, user_page};
 use rip_browse::{
     CommitSummary, EntryKind, Error as BrowseError, File, FileContent, RefKind, RefNames, Repo,
     TreeEntry,
@@ -47,6 +48,7 @@ use super::{
     clone_urls::CloneUrls,
     layout::wide_page,
     markdown::{self, LinkBase},
+    repo::{visibility_label, visibility_options},
     style,
 };
 use crate::{
@@ -73,6 +75,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route(REPO_PAGE_ROUTE, get(overview))
         .route("/{owner}/{repo}/refs", get(all_refs))
+        .route("/{owner}/{repo}/settings", get(settings).post(save_settings))
         .route("/{owner}/{repo}/tree/{*rest}", get(tree))
         .route("/{owner}/{repo}/blob/{*rest}", get(blob))
         .route("/{owner}/{repo}/raw/{*rest}", get(raw))
@@ -203,6 +206,62 @@ async fn commit(
         commit_page(cx, &id)
     })
     .await
+}
+
+/// The Settings tab. Only the owner has one; for anyone else it does not exist.
+async fn settings(
+    State(state): State<AppState>,
+    user: Option<CurrentUser>,
+    headers: HeaderMap,
+    Path((owner, name)): Path<(String, String)>,
+) -> Response {
+    browse(state, user, &headers, owner, name, |cx| {
+        if !cx.is_owner() {
+            return Err(PageError::NotFound);
+        }
+        let visibility = if cx.private { Visibility::Private } else { Visibility::Public };
+        Ok(cx.page(Tab::Settings, html! {
+            form {
+                class: style::FORM,
+                method: "post",
+                action: {format!("{}/settings", cx.base())},
+                h2 { class: style::H2, "Access" }
+                {visibility_options(visibility, visibility_label)}
+                button { class: style::BUTTON, r#type: "submit", "Save" }
+            }
+        }))
+    })
+    .await
+}
+
+/// What the settings form sends. A missing or unknown visibility is refused,
+/// so a broken request never makes something private public.
+#[derive(Debug, Deserialize)]
+pub(super) struct SettingsForm {
+    pub visibility: Visibility,
+}
+
+async fn save_settings(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+    Path((owner, name)): Path<(String, String)>,
+    Form(form): Form<SettingsForm>,
+) -> Response {
+    let found = match db::repos::repo_by_owner_and_name(&state.db, &owner, &name).await {
+        Ok(found) => found,
+        Err(err) => return internal_error(Some(&user), err),
+    };
+    // Whoever may push, which is the owner, may change it.
+    let Some(found) = found.filter(|found| {
+        access::decide(Some(&user), Some(&found.repo), Action::Write) == Access::Allow
+    }) else {
+        return not_found(Some(&user));
+    };
+    if let Err(err) = db::repos::set_visibility(&state.db, found.repo.id, form.visibility).await {
+        return internal_error(Some(&user), err);
+    }
+    let page = repo_page(&found.owner_username, &found.repo.name);
+    Redirect::to(&format!("{page}/settings")).into_response()
 }
 
 /// `{owner}`, `{repo}` and the `{*rest}` after `/{kind}/`, read from the URI
@@ -412,6 +471,10 @@ impl Cx {
         Ok((at, found.path))
     }
 
+    fn is_owner(&self) -> bool {
+        self.user.as_ref().is_some_and(|user| Some(user.id) == self.owner_id)
+    }
+
     fn base(&self) -> String {
         repo_page(&self.owner, &self.name)
     }
@@ -469,6 +532,7 @@ fn percent_decode(text: &str) -> Vec<u8> {
 enum Tab {
     Code,
     Commits,
+    Settings,
 }
 
 fn tree_page(cx: &Cx, at: &At, path: &[u8]) -> Result<Response, PageError> {
@@ -897,6 +961,7 @@ fn commit_page(cx: &Cx, id: &str) -> Result<Response, PageError> {
 fn repo_header(cx: &Cx, tab: Tab) -> impl Render + '_ {
     let base = cx.base();
     let commits = format!("{base}/commits");
+    let settings = format!("{base}/settings");
     html! {
         div {
             class: "flex flex-col gap-3",
@@ -925,6 +990,14 @@ fn repo_header(cx: &Cx, tab: Tab) -> impl Render + '_ {
                     aria_current: {if tab == Tab::Commits { "page" } else { "false" }},
                     "Commits"
                 }
+                if cx.is_owner() {
+                    a {
+                        class: {if tab == Tab::Settings { style::TAB_ACTIVE } else { style::TAB }},
+                        href: {settings.as_str()},
+                        aria_current: {if tab == Tab::Settings { "page" } else { "false" }},
+                        "Settings"
+                    }
+                }
             }
         }
     }
@@ -934,10 +1007,7 @@ fn repo_header(cx: &Cx, tab: Tab) -> impl Render + '_ {
 /// GitHub's quick setup, with a switch between the HTTP and SSH remotes;
 /// everyone else only learns that it is empty.
 fn empty_repo_markup(cx: &Cx) -> impl Render + '_ {
-    let is_owner = cx
-        .user
-        .as_ref()
-        .is_some_and(|user| Some(user.id) == cx.owner_id);
+    let is_owner = cx.is_owner();
     let urls = cx.urls.list();
     let remote = urls.first().map_or("", |(_, url)| *url);
     html! {
@@ -1541,7 +1611,7 @@ mod page_tests {
         body::{Body, to_bytes},
         http::Request,
     };
-    use rip_api::{CreateRepoRequest, Visibility};
+    use rip_api::CreateRepoRequest;
     use tower::ServiceExt;
 
     use super::*;
@@ -1873,6 +1943,40 @@ mod page_tests {
             assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
             assert!(body.contains("Page not found"), "{uri}");
         }
+    }
+
+    #[tokio::test]
+    async fn only_the_owner_can_change_who_sees_a_repository() {
+        let s = setup().await;
+        let post = |cookie: &str, body: &'static str| {
+            let request = Request::post("/ada/site/settings")
+                .header(header::COOKIE, cookie)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(body))
+                .unwrap();
+            let app = s.app.clone();
+            async move { app.oneshot(request).await.unwrap().status() }
+        };
+        let (status, body, _) = get_as(&s.app, "/ada/site/settings", Some(&s.ada_cookie)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("name=\"visibility\""));
+
+        // Nobody else has the tab or can use its form.
+        let (_, body, _) = get_as(&s.app, "/ada/site", Some(&s.bob_cookie)).await;
+        assert!(!body.contains("/ada/site/settings"), "{body}");
+        for cookie in [None, Some(s.bob_cookie.as_str())] {
+            assert_eq!(get_as(&s.app, "/ada/site/settings", cookie).await.0, StatusCode::NOT_FOUND);
+        }
+        assert_eq!(post(&s.bob_cookie, "visibility=private").await, StatusCode::NOT_FOUND);
+        assert_eq!(get(&s.app, "/ada/site").await.0, StatusCode::OK);
+
+        assert_eq!(post(&s.ada_cookie, "visibility=private").await, StatusCode::SEE_OTHER);
+        assert_eq!(get(&s.app, "/ada/site").await.0, StatusCode::NOT_FOUND);
+        // A broken form changes nothing.
+        assert_eq!(post(&s.ada_cookie, "").await, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(get(&s.app, "/ada/site").await.0, StatusCode::NOT_FOUND);
+        assert_eq!(post(&s.ada_cookie, "visibility=public").await, StatusCode::SEE_OTHER);
+        assert_eq!(get(&s.app, "/ada/site").await.0, StatusCode::OK);
     }
 
     #[tokio::test]

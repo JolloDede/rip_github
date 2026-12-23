@@ -1,5 +1,6 @@
 //! Looking up repositories for the code browser pages.
 
+use rip_api::Visibility;
 use sqlx::FromRow;
 
 use super::{Db, models::Repo};
@@ -30,10 +31,29 @@ pub async fn repo_by_owner_and_name(
     .await
 }
 
+pub async fn set_visibility(db: &Db, repo_id: i64, visibility: Visibility) -> sqlx::Result<()> {
+    sqlx::query("UPDATE repo SET visibility = ? WHERE id = ?")
+        .bind(visibility)
+        .bind(repo_id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// Every repository that has an owner, private ones included, by owner and
+/// name. Pass each through `access::decide` before showing it.
+pub async fn all(db: &Db) -> sqlx::Result<Vec<OwnedRepo>> {
+    sqlx::query_as(
+        r#"SELECT repo.*, "user".username AS owner_username
+           FROM repo JOIN "user" ON "user".id = repo.owner_id
+           ORDER BY "user".username COLLATE NOCASE, repo.name COLLATE NOCASE"#,
+    )
+    .fetch_all(db)
+    .await
+}
+
 #[cfg(test)]
 mod tests {
-    use rip_api::Visibility;
-
     use chrono::Utc;
 
     use super::*;

@@ -138,29 +138,39 @@ fn new_repo_form<'a>(
                 aria_invalid: {aria_invalid(description_error)},
             }
             {field_error("description-error", description_error)}
-            fieldset {
-                class: style::FIELDSET,
-                legend { class: style::LEGEND, "Visibility" }
-                for visibility in Visibility::ALL.into_iter() {
-                    label {
-                        class: style::RADIO_LABEL,
-                        input {
-                            class: style::RADIO,
-                            r#type: "radio",
-                            name: "visibility",
-                            value: {visibility.as_str()},
-                            checked: {form.visibility == visibility},
-                        }
-                        {visibility_label(visibility)}
-                    }
-                }
-            }
+            {visibility_options(form.visibility, visibility_label)}
             button { class: style::BUTTON, r#type: "submit", "Create repository" }
         }
     }
 }
 
-fn visibility_label(visibility: Visibility) -> &'static str {
+/// The Public / Private radio buttons, each with the text `label` gives it.
+pub(super) fn visibility_options(
+    selected: Visibility,
+    label: fn(Visibility) -> &'static str,
+) -> impl Render {
+    html! {
+        fieldset {
+            class: style::FIELDSET,
+            legend { class: style::LEGEND, "Visibility" }
+            for visibility in Visibility::ALL.into_iter() {
+                label {
+                    class: style::RADIO_LABEL,
+                    input {
+                        class: style::RADIO,
+                        r#type: "radio",
+                        name: "visibility",
+                        value: {visibility.as_str()},
+                        checked: {selected == visibility},
+                    }
+                    {label(visibility)}
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn visibility_label(visibility: Visibility) -> &'static str {
     match visibility {
         Visibility::Public => "Public: anyone can see and clone this repository.",
         Visibility::Private => "Private: only you can see and clone this repository.",
@@ -281,7 +291,7 @@ pub(super) fn repo_list<'a>(owner: &'a str, repos: &'a [Repo], own: bool) -> imp
                 ul {
                     class: style::REPO_LIST,
                     for repo in repos.iter() {
-                        li { {repo_card(owner, repo)} }
+                        li { {repo_card(owner, repo, &repo.name)} }
                     }
                 }
             }
@@ -289,9 +299,9 @@ pub(super) fn repo_list<'a>(owner: &'a str, repos: &'a [Repo], own: bool) -> imp
     }
 }
 
-/// One repository as a card that links to its page: name, visibility,
+/// One repository as a card that links to its page: `title`, visibility,
 /// description and creation date.
-fn repo_card<'a>(owner: &'a str, repo: &'a Repo) -> impl Render + 'a {
+pub(super) fn repo_card<'a>(owner: &'a str, repo: &'a Repo, title: &'a str) -> impl Render + 'a {
     let private = repo.visibility == Visibility::Private;
     html! {
         a {
@@ -299,7 +309,7 @@ fn repo_card<'a>(owner: &'a str, repo: &'a Repo) -> impl Render + 'a {
             href: {repo_page(owner, &repo.name)},
             div {
                 class: "flex items-center justify-between gap-3",
-                h3 { class: style::REPO_CARD_TITLE, {repo.name.as_str()} }
+                h3 { class: style::REPO_CARD_TITLE, {title} }
                 if private {
                     span { class: style::BADGE_ACCENT, "Private" }
                 } else {

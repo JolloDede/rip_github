@@ -178,3 +178,16 @@ pub struct SshKey {
     pub created_at: DateTime<Utc>,
     pub last_used_at: Option<DateTime<Utc>>,
 }
+
+/// A named group of repositories, see `db::groups`.
+#[derive(Clone, Debug, PartialEq, Eq, FromRow, Serialize, Deserialize)]
+pub struct RepoGroup {
+    pub id: i64,
+    pub owner_id: i64,
+    /// Follows the repository name rules; unique per owner, ignoring case.
+    pub name: String,
+    pub description: String,
+    /// A private group is seen by its owner only, like a private repository.
+    pub visibility: Visibility,
+    pub created_at: DateTime<Utc>,
+}

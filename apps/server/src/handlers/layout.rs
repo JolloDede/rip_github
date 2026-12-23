@@ -70,10 +70,9 @@ fn shell<'a>(
     }
 }
 
-/// The bar across the top: the site name on the left; for a signed-in user a
-/// "+" menu (New repository) and a menu under their name (Your profile,
-/// Sign out) on the
-/// right, otherwise links to sign in or register.
+/// The bar across the top: the site name and Groups on the left; for a signed-in
+/// user a "+" menu (New repository, New group) and a menu under their name (Your
+/// profile, Sign out) on the right, otherwise links to sign in or register.
 fn navbar(user: Option<&User>) -> impl Render + '_ {
     html! {
         header {
@@ -81,7 +80,11 @@ fn navbar(user: Option<&User>) -> impl Render + '_ {
             nav {
                 class: style::NAV_INNER,
                 aria_label: "Main",
-                a { class: style::NAV_BRAND, href: "/", "rip_git" }
+                div {
+                    class: "flex items-center gap-3",
+                    a { class: style::NAV_BRAND, href: "/", "rip_git" }
+                    a { class: style::NAV_LINK, href: super::groups::GROUPS_PAGE, "Groups" }
+                }
                 div {
                     class: "flex items-center gap-2",
                     if let Some(user) = user {
@@ -101,6 +104,11 @@ fn navbar(user: Option<&User>) -> impl Render + '_ {
                                     class: style::DROPDOWN_ITEM,
                                     href: rip_api::NEW_REPO_PAGE,
                                     "New repository"
+                                }
+                                a {
+                                    class: style::DROPDOWN_ITEM,
+                                    href: super::groups::NEW_GROUP_PAGE,
+                                    "New group"
                                 }
                             }
                         }
